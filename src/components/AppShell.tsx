@@ -95,11 +95,17 @@ const NAV_ITEMS: NavItem[] = [
 
 export interface AppShellProps {
   title: string;
+  isDemo?: boolean;
   headerRight?: ReactNode;
   children: ReactNode;
 }
 
-export function AppShell({ title, headerRight, children }: AppShellProps) {
+export function AppShell({
+  title,
+  isDemo = false,
+  headerRight,
+  children,
+}: AppShellProps) {
   const pathname = usePathname();
 
   return (
@@ -145,7 +151,7 @@ export function AppShell({ title, headerRight, children }: AppShellProps) {
       {/* Main column */}
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         <header className="flex h-16 shrink-0 items-center justify-between gap-3 border-b border-(--ke) bg-(--giay) px-4 md:h-20 md:px-6">
-          <div className="flex min-w-0 items-center gap-3">
+          <div className="flex min-w-0 items-center gap-2.5 md:gap-3">
             <Link
               href="/"
               aria-label="UniFlow"
@@ -156,6 +162,15 @@ export function AppShell({ title, headerRight, children }: AppShellProps) {
             <h1 className="truncate text-xl font-bold tracking-tight text-(--chu) md:text-[1.75rem]">
               {title}
             </h1>
+            {isDemo ? (
+              <span
+                role="status"
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-dashed border-(--vien-nhap) bg-(--da) px-2.5 py-0.5 text-[11px] font-semibold text-(--vien-nhap) md:px-3 md:py-1 md:text-xs"
+              >
+                <span className="h-1.5 w-1.5 rounded-full bg-(--vien-nhap)" />
+                Dữ liệu giả lập
+              </span>
+            ) : null}
           </div>
 
           {headerRight ? (

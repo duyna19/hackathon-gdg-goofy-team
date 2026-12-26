@@ -279,3 +279,30 @@ export interface SyncConnectionResult {
   pushSent: boolean;
   error?: string;
 }
+
+export type QuickPasteSource = "teams" | "outlook";
+
+export interface QuickPasteInput {
+  source: QuickPasteSource;
+  text: string;
+  sentAt?: string; // ISO-8601; defaults to clock.now()
+  sender?: string;
+}
+
+export interface QuickPasteResult {
+  status:
+    | "extracted"
+    | "filtered_no_schedule"
+    | "filtered_past_only"
+    | "quota_exceeded"
+    | "ai_error";
+  createdItems: ScheduleItemView[];
+  filteredPastCount: number;
+  remainingDemoAiCalls?: number;
+  message: string;
+  error?: string;
+}
+
+export interface CoreConfig {
+  demoAiLimit?: number;
+}

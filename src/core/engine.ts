@@ -1,70 +1,54 @@
 import type { CoreDependencies } from "./ports";
 import {
+  buildItemFromExtraction,
+  filterAndNormalizeExtractedItems,
+  makeNoticeKey,
+  sortDraftByUrgency,
+  toScheduleItemView,
+  validateAiBatchOutput,
+} from "./rules";
+import {
   formatVietnamDayMonth,
   getVietnamDateString,
   getVietnamWeekRange,
   isSchedulePast,
 } from "./time";
 import type {
-  AiExtractedItem,
-  Citation,
+  CoreConfig,
   ExistingItemSummary,
+  FilteredNoticeRecord,
   HealthStatus,
   PublicConnectionSummary,
   PushPayload,
+  QuickPasteInput,
+  QuickPasteResult,
   RawNotice,
-  ReviewReason,
   ScheduleItem,
-  ScheduleItemView,
   ScheduleView,
   SourcePlatform,
   SyncConnectionResult,
+  UserRecord,
   WeekSummary,
 } from "./types";
 
 const SYNC_LOCK_TTL_MS = 60_000;
 const INITIAL_FETCH_LIMIT = 50;
 const INCREMENTAL_FETCH_LIMIT = 50;
+const DEFAULT_DEMO_AI_LIMIT = 10;
 
 export interface UniFlowCore {
   checkHealth(): Promise<HealthStatus>;
+  startDemoSession(): Promise<UserRecord>;
   getScheduleView(userId: string): Promise<ScheduleView>;
+  listFilteredNotices(userId: string): Promise<FilteredNoticeRecord[]>;
+  ingestQuickPaste(
+    userId: string,
+    input: QuickPasteInput
+  ): Promise<QuickPasteResult>;
   syncConnection(
     userId: string,
     source: SourcePlatform
   ): Promise<SyncConnectionResult>;
-}
-
-function makeNoticeKey(source: SourcePlatform, externalId: string): string {
-  return `${source}:${externalId}`;
-}
-
-function toScheduleItemView(item: ScheduleItem): ScheduleItemView {
-  const effectiveDate = item.pendingUpdate?.date ?? item.date;
-  const effectiveStart = item.pendingUpdate?.startTime ?? item.startTime;
-  const isCancelUpdate = item.pendingUpdate?.isCancelled === true;
-
-  const missingFields: Array<"date" | "startTime"> = [];
-  if (!isCancelUpdate) {
-    if (!effectiveDate) missingFields.push("date");
-    if (item.kind === "event" && !effectiveStart) {
-      missingFields.push("startTime");
-    }
-  }
-
-  const canApprove = isCancelUpdate || missingFields.length === 0;
-  const needsReview =
-    item.reviewReasons.length > 0 ||
-    missingFields.length > 0 ||
-    item.isRecurring;
-
-  return {
-    ...item,
-    canApprove,
-    missingFields,
-    needsReview,
-    conflicts: [],
-  };
 }
 
 function computeWeekSummary(items: ScheduleItem[], now: Date): WeekSummary {
@@ -113,99 +97,6 @@ function computeWeekSummary(items: ScheduleItem[], now: Date): WeekSummary {
   };
 }
 
-function buildReviewReasons(
-  extracted: AiExtractedItem,
-  quoteVerified: boolean
-): ReviewReason[] {
-  const reasons: ReviewReason[] = [];
-  if (!extracted.date) reasons.push("missing_date");
-  if (extracted.kind === "event") {
-    if (!extracted.startTime) reasons.push("missing_start_time");
-    if (!extracted.endTime) reasons.push("missing_end_time");
-    if (!extracted.location) reasons.push("missing_location");
-  }
-  if (!quoteVerified) reasons.push("quote_unverified");
-  if (extracted.isRecurring) reasons.push("recurring_next_only");
-  return reasons;
-}
-
-function buildItemFromExtraction(
-  userId: string,
-  notice: RawNotice,
-  extracted: AiExtractedItem,
-  nowIso: string
-): ScheduleItem {
-  const trimmedQuote = extracted.quote?.trim();
-  const quoteVerified = Boolean(
-    trimmedQuote && notice.text.includes(trimmedQuote)
-  );
-  const noticeKey = makeNoticeKey(notice.source, notice.externalId);
-  const priority = extracted.priority ?? "medium";
-
-  const citation: Citation = {
-    noticeKey,
-    source: notice.source,
-    externalId: notice.externalId,
-    viaQuickPaste: Boolean(notice.viaQuickPaste),
-    sender: notice.sender,
-    sentAt: notice.sentAt,
-    ...(quoteVerified && trimmedQuote ? { quote: trimmedQuote } : {}),
-    webUrl: notice.webUrl,
-    extractedSnapshot: {
-      kind: extracted.kind,
-      title: extracted.title,
-      course: extracted.course,
-      date: extracted.date,
-      startTime: extracted.startTime,
-      endTime: extracted.endTime,
-      location: extracted.location,
-      priority,
-      isRecurring: Boolean(extracted.isRecurring),
-      isCancelled: Boolean(extracted.isCancelled),
-    },
-  };
-
-  const fieldTimestamps: ScheduleItem["fieldTimestamps"] = {};
-  if (extracted.date) {
-    fieldTimestamps.date = { at: notice.sentAt, by: "notice" };
-  }
-  if (extracted.startTime) {
-    fieldTimestamps.startTime = { at: notice.sentAt, by: "notice" };
-  }
-  if (extracted.endTime) {
-    fieldTimestamps.endTime = { at: notice.sentAt, by: "notice" };
-  }
-  if (extracted.location) {
-    fieldTimestamps.location = { at: notice.sentAt, by: "notice" };
-  }
-  if (extracted.isCancelled) {
-    fieldTimestamps.isCancelled = { at: notice.sentAt, by: "notice" };
-  }
-
-  return {
-    id: globalThis.crypto.randomUUID(),
-    userId,
-    kind: extracted.kind,
-    status: "pending_review",
-    title: extracted.title,
-    course: extracted.course,
-    date: extracted.date,
-    startTime: extracted.startTime,
-    endTime: extracted.endTime,
-    location: extracted.location,
-    priority,
-    isCancelled: Boolean(extracted.isCancelled),
-    isRecurring: Boolean(extracted.isRecurring),
-    isNew: true,
-    reviewReasons: buildReviewReasons(extracted, quoteVerified),
-    citations: [citation],
-    fieldTimestamps,
-    dismissedUpdates: [],
-    createdAt: nowIso,
-    updatedAt: nowIso,
-  };
-}
-
 function buildPushPayload(items: ScheduleItem[]): PushPayload {
   const sorted = [...items].sort((a, b) => {
     const keyA = a.date ? `${a.date}T${a.startTime ?? "00:00"}` : "9999-99-99";
@@ -239,7 +130,12 @@ function buildPushPayload(items: ScheduleItem[]): PushPayload {
   };
 }
 
-export function createUniFlowCore(deps: CoreDependencies): UniFlowCore {
+export function createUniFlowCore(
+  deps: CoreDependencies,
+  config: CoreConfig = {}
+): UniFlowCore {
+  const demoAiLimit = config.demoAiLimit ?? DEFAULT_DEMO_AI_LIMIT;
+
   return {
     async checkHealth(): Promise<HealthStatus> {
       const checkedAt = deps.clock.now().toISOString();
@@ -253,6 +149,213 @@ export function createUniFlowCore(deps: CoreDependencies): UniFlowCore {
       };
     },
 
+    async startDemoSession(): Promise<UserRecord> {
+      const user: UserRecord = {
+        id: `demo_${globalThis.crypto.randomUUID()}`,
+        isDemo: true,
+        demoAiCalls: 0,
+        createdAt: deps.clock.now().toISOString(),
+      };
+      await deps.store.upsertUser(user);
+      return user;
+    },
+
+    async ingestQuickPaste(
+      userId: string,
+      input: QuickPasteInput
+    ): Promise<QuickPasteResult> {
+      const now = deps.clock.now();
+      const nowIso = now.toISOString();
+      const trimmedText = input.text.trim();
+      if (!trimmedText) {
+        return {
+          status: "ai_error",
+          createdItems: [],
+          filteredPastCount: 0,
+          message: "Vui lòng dán nội dung thông báo trước khi gửi.",
+          error: "Nội dung thông báo trống.",
+        };
+      }
+
+      let sentAt = nowIso;
+      if (input.sentAt) {
+        const parsedSent = new Date(input.sentAt);
+        if (Number.isNaN(parsedSent.getTime())) {
+          return {
+            status: "ai_error",
+            createdItems: [],
+            filteredPastCount: 0,
+            message: "Thời điểm gửi không hợp lệ.",
+            error: "Invalid sentAt timestamp",
+          };
+        }
+        sentAt = parsedSent.toISOString();
+      }
+
+      const user = await deps.store.getUser(userId);
+      let remainingDemoAiCalls: number | undefined;
+      if (user?.isDemo) {
+        const quota = await deps.store.incrementDemoAiCalls(
+          userId,
+          demoAiLimit
+        );
+        remainingDemoAiCalls = Math.max(0, demoAiLimit - quota.count);
+        if (!quota.allowed) {
+          return {
+            status: "quota_exceeded",
+            createdItems: [],
+            filteredPastCount: 0,
+            remainingDemoAiCalls: 0,
+            message: `Phiên xem thử đã hết giới hạn ${demoAiLimit} lượt gọi AI. Bạn vẫn có thể xem các mục đã có trong Lịch nháp.`,
+            error: "Demo AI call quota exceeded",
+          };
+        }
+      }
+
+      const sender = input.sender?.trim() || undefined;
+      const externalId = `paste_${globalThis.crypto.randomUUID()}`;
+
+      const notice: RawNotice = {
+        source: input.source,
+        externalId,
+        viaQuickPaste: true,
+        sender,
+        sentAt,
+        text: trimmedText,
+      };
+
+      const existing = await deps.store.listItems(userId);
+      const existingSummaries: ExistingItemSummary[] = existing.map((i) => ({
+        id: i.id,
+        kind: i.kind,
+        status: i.status,
+        title: i.title,
+        course: i.course,
+        date: i.date,
+        startTime: i.startTime,
+        endTime: i.endTime,
+        location: i.location,
+      }));
+
+      let validatedOutput;
+      try {
+        const rawAiOutput = await deps.aiReader.extractBatch({
+          notices: [notice],
+          existingItems: existingSummaries,
+          nowIso,
+        });
+        validatedOutput = validateAiBatchOutput(rawAiOutput, [externalId]);
+      } catch (err) {
+        const errorMessage = err instanceof Error ? err.message : String(err);
+        return {
+          status: "ai_error",
+          createdItems: [],
+          filteredPastCount: 0,
+          remainingDemoAiCalls,
+          message:
+            "AI không đọc được thông báo lúc này. Nội dung bạn dán vẫn được giữ nguyên để gửi lại.",
+          error: errorMessage,
+        };
+      }
+
+      const extraction = validatedOutput.results.find(
+        (r) => r.externalId === externalId
+      );
+      const noticeKey = makeNoticeKey(notice.source, notice.externalId);
+
+      if (!extraction || !extraction.hasSchedule || extraction.items.length === 0) {
+        await deps.store.addFilteredNotice({
+          id: globalThis.crypto.randomUUID(),
+          userId,
+          noticeKey,
+          source: notice.source,
+          externalId: notice.externalId,
+          sentAt: notice.sentAt,
+          reason: "no_schedule",
+        });
+        await deps.store.markNoticeProcessed(userId, {
+          userId,
+          noticeKey,
+          source: notice.source,
+          externalId: notice.externalId,
+          sentAt: notice.sentAt,
+          outcome: "filtered",
+        });
+        return {
+          status: "filtered_no_schedule",
+          createdItems: [],
+          filteredPastCount: 0,
+          remainingDemoAiCalls,
+          message:
+            "Thông báo không có lịch học hay deadline nào nên không vào Lịch nháp.",
+        };
+      }
+
+      const { kept, filteredPastCount } = filterAndNormalizeExtractedItems(
+        extraction.items,
+        now
+      );
+
+      if (kept.length === 0) {
+        await deps.store.addFilteredNotice({
+          id: globalThis.crypto.randomUUID(),
+          userId,
+          noticeKey,
+          source: notice.source,
+          externalId: notice.externalId,
+          sentAt: notice.sentAt,
+          reason: "past_event",
+        });
+        await deps.store.markNoticeProcessed(userId, {
+          userId,
+          noticeKey,
+          source: notice.source,
+          externalId: notice.externalId,
+          sentAt: notice.sentAt,
+          outcome: "filtered",
+        });
+        return {
+          status: "filtered_past_only",
+          createdItems: [],
+          filteredPastCount,
+          remainingDemoAiCalls,
+          message:
+            "Thông báo chỉ nói về việc đã qua nên không vào Lịch nháp.",
+        };
+      }
+
+      const createdItems = kept.map((extracted) =>
+        buildItemFromExtraction(userId, notice, extracted, nowIso)
+      );
+
+      await deps.store.saveItems(userId, createdItems);
+      await deps.store.markNoticeProcessed(userId, {
+        userId,
+        noticeKey,
+        source: notice.source,
+        externalId: notice.externalId,
+        sentAt: notice.sentAt,
+        outcome: "extracted",
+      });
+
+      const views = sortDraftByUrgency(createdItems.map(toScheduleItemView));
+      const pastSuffix =
+        filteredPastCount > 0
+          ? ` (đã bỏ qua ${filteredPastCount} việc đã qua)`
+          : "";
+      return {
+        status: "extracted",
+        createdItems: views,
+        filteredPastCount,
+        remainingDemoAiCalls,
+        message: `Đã trích xuất ${views.length} mục lịch vào Lịch nháp${pastSuffix}.`,
+      };
+    },
+
+    async listFilteredNotices(userId: string): Promise<FilteredNoticeRecord[]> {
+      return deps.store.listFilteredNotices(userId);
+    },
+
     async getScheduleView(userId: string): Promise<ScheduleView> {
       const now = deps.clock.now();
       const [items, filtered, connections] = await Promise.all([
@@ -262,8 +365,10 @@ export function createUniFlowCore(deps: CoreDependencies): UniFlowCore {
       ]);
 
       const views = items.map(toScheduleItemView);
-      const draftItems = views.filter(
-        (i) => i.status === "pending_review" || Boolean(i.pendingUpdate)
+      const draftItems = sortDraftByUrgency(
+        views.filter(
+          (i) => i.status === "pending_review" || Boolean(i.pendingUpdate)
+        )
       );
       const officialItems = views.filter((i) => i.status === "approved");
       const ignoredItems = views.filter((i) => i.status === "ignored");
@@ -373,11 +478,15 @@ export function createUniFlowCore(deps: CoreDependencies): UniFlowCore {
             location: i.location,
           }));
 
-          const aiOutput = await deps.aiReader.extractBatch({
+          const rawAiOutput = await deps.aiReader.extractBatch({
             notices: unseenNotices,
             existingItems: existingSummaries,
             nowIso,
           });
+          const aiOutput = validateAiBatchOutput(
+            rawAiOutput,
+            unseenNotices.map((n) => n.externalId)
+          );
 
           const byExternalId = new Map(
             aiOutput.results.map((r) => [r.externalId, r])
@@ -410,7 +519,35 @@ export function createUniFlowCore(deps: CoreDependencies): UniFlowCore {
               continue;
             }
 
-            for (const extracted of result.items) {
+            const { kept } = filterAndNormalizeExtractedItems(
+              result.items,
+              now
+            );
+
+            if (kept.length === 0) {
+              filteredCount += 1;
+              await deps.store.addFilteredNotice({
+                id: globalThis.crypto.randomUUID(),
+                userId,
+                noticeKey: key,
+                source: notice.source,
+                externalId: notice.externalId,
+                sentAt: notice.sentAt,
+                reason: "past_event",
+                webUrl: notice.webUrl,
+              });
+              await deps.store.markNoticeProcessed(userId, {
+                userId,
+                noticeKey: key,
+                source: notice.source,
+                externalId: notice.externalId,
+                sentAt: notice.sentAt,
+                outcome: "filtered",
+              });
+              continue;
+            }
+
+            for (const extracted of kept) {
               createdItems.push(
                 buildItemFromExtraction(userId, notice, extracted, nowIso)
               );

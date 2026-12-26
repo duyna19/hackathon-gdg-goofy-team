@@ -1,16 +1,24 @@
 import Link from "next/link";
 import { getServerCore } from "@/adapters/runtime";
+import { getServerSession } from "@/adapters/session";
 import { AppShell } from "@/components/AppShell";
+import { LandingView } from "@/components/LandingView";
 
 export const dynamic = "force-dynamic";
 
 export default async function SourcesPage() {
+  const session = await getServerSession();
+  if (!session) {
+    return <LandingView redirectTo="/nguon" />;
+  }
+
   const core = getServerCore();
   const health = await core.checkHealth();
 
   return (
     <AppShell
       title="Nguồn"
+      isDemo={session.isDemo}
       headerRight={
         <Link
           href="/"
@@ -47,7 +55,9 @@ export default async function SourcesPage() {
                 </dd>
               </div>
               <div className="rounded-md bg-(--ban) p-3">
-                <dt className="text-xs text-(--chi)">Giá trị schema đọc từ máy chủ</dt>
+                <dt className="text-xs text-(--chi)">
+                  Giá trị schema đọc từ máy chủ
+                </dt>
                 <dd className="mt-0.5 font-semibold text-(--chu)">
                   {health.schemaVersion ?? "Chưa khởi tạo"}
                 </dd>
@@ -79,7 +89,9 @@ export default async function SourcesPage() {
 
               <div className="flex flex-wrap items-center justify-between gap-2 py-3">
                 <div>
-                  <p className="font-semibold text-(--chu)">Outlook &amp; Teams</p>
+                  <p className="font-semibold text-(--chu)">
+                    Outlook &amp; Teams
+                  </p>
                   <p className="text-xs text-(--chi)">
                     Chưa kết nối được ở bản đầu — hãy dùng Dán nhanh để đưa
                     thông báo vào Lịch nháp.
