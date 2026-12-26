@@ -2,11 +2,17 @@ import type { CoreDependencies } from "./ports";
 import {
   applyScheduleItemEdit,
   buildItemFromExtraction,
+  computeNoticeContentHash,
   computeWeekSummaryForRange,
   filterAndNormalizeExtractedItems,
+  findExistingSplitOwnerItem,
+  hasAnySplitBlockForNotice,
+  isSplitBlockedForItem,
   isValidCalendarDate,
   makeNoticeKey,
+  mergeDuplicateIntoItem,
   sortDraftByUrgency,
+  splitCitationFromItem,
   toScheduleItemView,
   validateAiBatchOutput,
 } from "./rules";
@@ -17,6 +23,7 @@ import {
   getVietnamWeekRangeFromDateString,
 } from "./time";
 import type {
+  AiExtractedItem,
   ConnectGmailInput,
   ConnectGmailResult,
   ConnectionRecord,
@@ -34,6 +41,8 @@ import type {
   ScheduleItem,
   ScheduleView,
   SourcePlatform,
+  SplitBlock,
+  SplitCitationResult,
   SyncConnectionResult,
   UserRecord,
   WeekSummary,
@@ -67,6 +76,11 @@ export interface UniFlowCore {
   dismissItem(userId: string, itemId: string): Promise<ItemActionResult>;
   removeOfficialItem(userId: string, itemId: string): Promise<ItemActionResult>;
   restoreItem(userId: string, itemId: string): Promise<ItemActionResult>;
+  splitCitation(
+    userId: string,
+    itemId: string,
+    citationId: string
+  ): Promise<SplitCitationResult>;
   syncConnection(
     userId: string,
     source: SourcePlatform
@@ -116,6 +130,121 @@ function buildPushPayload(items: ScheduleItem[]): PushPayload {
     body,
     url: `/?item=${encodeURIComponent(earliest.id)}`,
   };
+}
+
+interface BatchIngestionState {
+  itemsById: Map<string, ScheduleItem>;
+  splitBlocks: SplitBlock[];
+  batchGroupToItemId: Map<string, string>;
+  dirtyItemIds: Set<string>;
+  createdItemIds: Set<string>;
+  mergedItemIds: Set<string>;
+}
+
+function createBatchIngestionState(
+  existingItems: ScheduleItem[],
+  splitBlocks: SplitBlock[]
+): BatchIngestionState {
+  return {
+    itemsById: new Map(existingItems.map((item) => [item.id, item])),
+    splitBlocks,
+    batchGroupToItemId: new Map(),
+    dirtyItemIds: new Set(),
+    createdItemIds: new Set(),
+    mergedItemIds: new Set(),
+  };
+}
+
+function applyExtractedItemToBatch(
+  state: BatchIngestionState,
+  userId: string,
+  notice: RawNotice,
+  extracted: AiExtractedItem,
+  nowIso: string,
+  contentHash: string
+): { outcome: "created" | "merged"; item: ScheduleItem } {
+  const noticeKey = makeNoticeKey(notice.source, notice.externalId);
+  const batchGroupKey = extracted.batchGroupKey?.trim() || undefined;
+  let targetId: string | undefined;
+  let matchedWasBlocked = false;
+
+  if (extracted.matchedItemId && state.itemsById.has(extracted.matchedItemId)) {
+    if (
+      isSplitBlockedForItem(
+        state.splitBlocks,
+        extracted.matchedItemId,
+        noticeKey,
+        contentHash
+      )
+    ) {
+      matchedWasBlocked = true;
+    } else {
+      targetId = extracted.matchedItemId;
+    }
+  }
+
+  if (
+    !targetId &&
+    (matchedWasBlocked ||
+      hasAnySplitBlockForNotice(state.splitBlocks, noticeKey, contentHash))
+  ) {
+    const existingOwner = findExistingSplitOwnerItem(
+      state.itemsById.values(),
+      state.splitBlocks,
+      noticeKey,
+      contentHash,
+      extracted
+    );
+    if (existingOwner) {
+      targetId = existingOwner.id;
+    }
+  }
+
+  if (!targetId && batchGroupKey) {
+    const groupedId = state.batchGroupToItemId.get(batchGroupKey);
+    if (
+      groupedId &&
+      state.itemsById.has(groupedId) &&
+      !isSplitBlockedForItem(state.splitBlocks, groupedId, noticeKey, contentHash)
+    ) {
+      targetId = groupedId;
+    }
+  }
+
+  if (targetId) {
+    const existing = state.itemsById.get(targetId)!;
+    const merged = mergeDuplicateIntoItem(
+      existing,
+      notice,
+      extracted,
+      nowIso,
+      contentHash
+    );
+    state.itemsById.set(targetId, merged.item);
+    state.dirtyItemIds.add(targetId);
+    if (!state.createdItemIds.has(targetId)) {
+      state.mergedItemIds.add(targetId);
+    }
+    if (batchGroupKey) {
+      state.batchGroupToItemId.set(batchGroupKey, targetId);
+    }
+    return { outcome: "merged", item: merged.item };
+  }
+
+  const created = buildItemFromExtraction(
+    userId,
+    notice,
+    extracted,
+    nowIso,
+    contentHash
+  );
+  state.itemsById.set(created.id, created);
+  state.dirtyItemIds.add(created.id);
+  state.createdItemIds.add(created.id);
+  if (batchGroupKey) {
+    state.batchGroupToItemId.set(batchGroupKey, created.id);
+  }
+  return { outcome: "created", item: created };
 }
 
 export function createUniFlowCore(
@@ -259,7 +388,10 @@ export function createUniFlowCore(
         text: trimmedText,
       };
 
-      const existing = await deps.store.listItems(userId);
+      const [existing, splitBlocks] = await Promise.all([
+        deps.store.listItems(userId),
+        deps.store.listSplitBlocks(userId),
+      ]);
       const existingSummaries: ExistingItemSummary[] = existing.map((i) => ({
         id: i.id,
         kind: i.kind,
@@ -359,33 +491,81 @@ export function createUniFlowCore(
         };
       }
 
-      const createdItems = kept.map((extracted) =>
-        buildItemFromExtraction(userId, notice, extracted, nowIso)
+      const contentHash = await computeNoticeContentHash(
+        notice.source,
+        notice.text
       );
+      const batchState = createBatchIngestionState(existing, splitBlocks);
 
-      await deps.store.saveItems(userId, createdItems);
+      for (const extracted of kept) {
+        applyExtractedItemToBatch(
+          batchState,
+          userId,
+          notice,
+          extracted,
+          nowIso,
+          contentHash
+        );
+      }
+
+      const itemsToSave = Array.from(batchState.dirtyItemIds)
+        .map((id) => batchState.itemsById.get(id))
+        .filter((item): item is ScheduleItem => Boolean(item));
+      if (itemsToSave.length > 0) {
+        await deps.store.saveItems(userId, itemsToSave);
+      }
+
+      const createdItems = Array.from(batchState.createdItemIds)
+        .map((id) => batchState.itemsById.get(id))
+        .filter((item): item is ScheduleItem => Boolean(item));
+      const mergedItems = Array.from(batchState.mergedItemIds)
+        .map((id) => batchState.itemsById.get(id))
+        .filter((item): item is ScheduleItem => Boolean(item));
+
+      const onlyDuplicates = createdItems.length === 0 && mergedItems.length > 0;
+
       await deps.store.markNoticeProcessed(userId, {
         userId,
         noticeKey,
         source: notice.source,
         externalId: notice.externalId,
         sentAt: notice.sentAt,
-        outcome: "extracted",
+        outcome: onlyDuplicates ? "duplicate" : "extracted",
       });
 
-      const views = sortDraftByUrgency(
+      const createdViews = sortDraftByUrgency(
         createdItems.map((item) => toScheduleItemView(item, now))
+      );
+      const mergedViews = sortDraftByUrgency(
+        mergedItems.map((item) => toScheduleItemView(item, now))
       );
       const pastSuffix =
         filteredPastCount > 0
           ? ` (đã bỏ qua ${filteredPastCount} việc đã qua)`
           : "";
+
+      if (onlyDuplicates) {
+        const allIgnored = mergedViews.every((i) => i.status === "ignored");
+        const message = allIgnored
+          ? `Thông báo trùng với mục đã bỏ qua nên không hiện lại trong Lịch nháp${pastSuffix}.`
+          : `Thông báo trùng — đã gộp trích dẫn vào ${mergedViews.length} mục lịch hiện có${pastSuffix}.`;
+        return {
+          status: "duplicate",
+          createdItems: [],
+          mergedItems: mergedViews,
+          filteredPastCount,
+          remainingDemoAiCalls,
+          message,
+        };
+      }
+
       return {
         status: "extracted",
-        createdItems: views,
+        createdItems: createdViews,
+        ...(mergedViews.length > 0 ? { mergedItems: mergedViews } : {}),
         filteredPastCount,
         remainingDemoAiCalls,
-        message: `Đã trích xuất ${views.length} mục lịch vào Lịch nháp${pastSuffix}.`,
+        message: `Đã trích xuất ${createdViews.length} mục lịch vào Lịch nháp${pastSuffix}.`,
       };
     },
 
@@ -584,6 +764,51 @@ export function createUniFlowCore(
       };
     },
 
+    async splitCitation(
+      userId: string,
+      itemId: string,
+      citationId: string
+    ): Promise<SplitCitationResult> {
+      const trimmedCitationId = citationId.trim();
+      if (!trimmedCitationId) {
+        return {
+          ok: false,
+          code: "validation_error",
+          error: "Thiếu mã trích dẫn cần tách.",
+        };
+      }
+
+      const item = await deps.store.getItem(userId, itemId);
+      if (!item) {
+        return {
+          ok: false,
+          code: "not_found",
+          error: "Không tìm thấy mục lịch.",
+        };
+      }
+
+      const now = deps.clock.now();
+      const nowIso = now.toISOString();
+      const splitResult = splitCitationFromItem(item, trimmedCitationId, nowIso);
+      if (!splitResult.ok) {
+        return splitResult;
+      }
+
+      await deps.store.saveItems(userId, [
+        splitResult.originalItem,
+        splitResult.newItem,
+      ]);
+      for (const block of splitResult.blocksToAdd) {
+        await deps.store.addSplitBlock(block);
+      }
+
+      return {
+        ok: true,
+        originalItem: toScheduleItemView(splitResult.originalItem, now),
+        newItem: toScheduleItemView(splitResult.newItem, now),
+      };
+    },
+
     async listFilteredNotices(userId: string): Promise<FilteredNoticeRecord[]> {
       return deps.store.listFilteredNotices(userId);
     },
@@ -718,10 +943,14 @@ export function createUniFlowCore(
         }
 
         const createdItems: ScheduleItem[] = [];
+        const mergedItemIds: string[] = [];
         let filteredCount = 0;
 
         if (unseenNotices.length > 0) {
-          const existing = await deps.store.listItems(userId);
+          const [existing, splitBlocks] = await Promise.all([
+            deps.store.listItems(userId),
+            deps.store.listSplitBlocks(userId),
+          ]);
           const existingSummaries: ExistingItemSummary[] = existing.map((i) => ({
             id: i.id,
             kind: i.kind,
@@ -806,6 +1035,7 @@ export function createUniFlowCore(
           const byExternalId = new Map(
             aiOutput.results.map((r) => [r.externalId, r])
           );
+          const batchState = createBatchIngestionState(existing, splitBlocks);
 
           for (const notice of unseenNotices) {
             const key = makeNoticeKey(notice.source, notice.externalId);
@@ -863,10 +1093,24 @@ export function createUniFlowCore(
               continue;
             }
 
+            const contentHash = await computeNoticeContentHash(
+              notice.source,
+              notice.text
+            );
+            let createdForNotice = 0;
+
             for (const extracted of kept) {
-              createdItems.push(
-                buildItemFromExtraction(userId, notice, extracted, nowIso)
+              const applied = applyExtractedItemToBatch(
+                batchState,
+                userId,
+                notice,
+                extracted,
+                nowIso,
+                contentHash
               );
+              if (applied.outcome === "created") {
+                createdForNotice += 1;
+              }
             }
 
             await deps.store.markNoticeProcessed(userId, {
@@ -875,12 +1119,23 @@ export function createUniFlowCore(
               source: notice.source,
               externalId: notice.externalId,
               sentAt: notice.sentAt,
-              outcome: "extracted",
+              outcome: createdForNotice > 0 ? "extracted" : "duplicate",
             });
           }
 
-          if (createdItems.length > 0) {
-            await deps.store.saveItems(userId, createdItems);
+          const itemsToSave = Array.from(batchState.dirtyItemIds)
+            .map((id) => batchState.itemsById.get(id))
+            .filter((item): item is ScheduleItem => Boolean(item));
+          if (itemsToSave.length > 0) {
+            await deps.store.saveItems(userId, itemsToSave);
+          }
+
+          for (const id of batchState.createdItemIds) {
+            const item = batchState.itemsById.get(id);
+            if (item) createdItems.push(item);
+          }
+          for (const id of batchState.mergedItemIds) {
+            mergedItemIds.push(id);
           }
         }
 
@@ -916,6 +1171,7 @@ export function createUniFlowCore(
           status: "synced",
           fetchedCount: notices.length,
           createdItemIds: createdItems.map((i) => i.id),
+          ...(mergedItemIds.length > 0 ? { mergedItemIds } : {}),
           filteredCount,
           pushSent,
           lastSyncedAt: nowIso,

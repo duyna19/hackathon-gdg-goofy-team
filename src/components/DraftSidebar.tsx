@@ -17,6 +17,7 @@ import {
   dismissItemApi,
   editItemApi,
   restoreItemApi,
+  splitCitationApi,
 } from "./item-actions";
 
 export interface DraftSidebarProps {
@@ -195,6 +196,11 @@ function DraftRow({
           <span className="rounded-full bg-(--ban) px-2 py-0.5 text-[10px] font-semibold text-(--chi)">
             AI đề xuất
           </span>
+          {item.citations.length > 1 ? (
+            <span className="rounded-full bg-(--dai) px-2 py-0.5 text-[10px] font-semibold text-(--chu)">
+              {item.citations.length} trích dẫn
+            </span>
+          ) : null}
           {item.isRecurring ? (
             <span className="rounded-full bg-(--da) px-2 py-0.5 text-[10px] font-semibold text-(--vien-nhap)">
               Lịch lặp
@@ -452,17 +458,21 @@ function EditDraftForm({
 function DraftDetail({
   item,
   busy,
+  splittingCitationId,
   onBack,
   onApprove,
   onEdit,
   onDismiss,
+  onSplitCitation,
 }: {
   item: ScheduleItemView;
   busy: boolean;
+  splittingCitationId: string | null;
   onBack: () => void;
   onApprove: () => void;
   onEdit: (patch: EditScheduleItemPatch) => Promise<string | null>;
   onDismiss: () => void;
+  onSplitCitation: (citationId: string) => void;
 }) {
   const [isEditing, setIsEditing] = useState(false);
   const kindLabel = item.kind === "deadline" ? "Deadline mới" : "Sự kiện mới";
@@ -611,64 +621,97 @@ function DraftDetail({
       </article>
 
       <section aria-label="Trích dẫn thông báo gốc" className="space-y-2">
-        <h4 className="text-xs font-bold uppercase tracking-wide text-(--chi)">
-          Trích dẫn ({item.citations.length})
-        </h4>
+        <div className="flex items-center justify-between gap-2">
+          <h4 className="text-xs font-bold uppercase tracking-wide text-(--chi)">
+            Trích dẫn ({item.citations.length})
+          </h4>
+          {item.citations.length >= 2 ? (
+            <span className="text-[11px] text-(--chi)">
+              Gộp từ {item.citations.length} thông báo
+            </span>
+          ) : null}
+        </div>
 
-        {item.citations.map((citation) => (
-          <div
-            key={citation.noticeKey}
-            className="rounded-lg border border-(--ke) bg-(--giay) p-4 text-xs"
-          >
-            {citation.quote ? (
-              <blockquote className="border-l-2 border-(--vien-nhap) pl-3 text-sm leading-relaxed text-(--chu)">
-                “{citation.quote}”
-              </blockquote>
-            ) : (
-              <p className="rounded-md bg-(--da)/60 px-3 py-2 text-xs text-(--vien-nhap)">
-                Không hiển thị câu trích dẫn vì không khớp nguyên văn trong
-                thông báo gốc.
-              </p>
-            )}
+        {item.citations.map((citation) => {
+          const citationKey = citation.id ?? citation.noticeKey;
+          const isSplittingThis = splittingCitationId === citationKey;
+          const canSplit = item.citations.length >= 2;
 
-            <dl className="mt-3 space-y-1 text-(--chi)">
-              <div className="flex justify-between gap-2">
-                <dt>Nguồn</dt>
-                <dd className="font-semibold text-(--chu)">
-                  {formatSourceLabel(citation.source, citation.viaQuickPaste)}
-                </dd>
-              </div>
-              {citation.sender ? (
+          return (
+            <div
+              key={citationKey}
+              className="rounded-lg border border-(--ke) bg-(--giay) p-4 text-xs"
+            >
+              {citation.quote ? (
+                <blockquote className="border-l-2 border-(--vien-nhap) pl-3 text-sm leading-relaxed text-(--chu)">
+                  “{citation.quote}”
+                </blockquote>
+              ) : (
+                <p className="rounded-md bg-(--da)/60 px-3 py-2 text-xs text-(--vien-nhap)">
+                  Không hiển thị câu trích dẫn vì không khớp nguyên văn trong
+                  thông báo gốc.
+                </p>
+              )}
+
+              <dl className="mt-3 space-y-1 text-(--chi)">
                 <div className="flex justify-between gap-2">
-                  <dt>Người gửi</dt>
-                  <dd className="font-medium text-(--chu)">
-                    {citation.sender}
+                  <dt>Nguồn</dt>
+                  <dd className="font-semibold text-(--chu)">
+                    {formatSourceLabel(citation.source, citation.viaQuickPaste)}
                   </dd>
                 </div>
-              ) : null}
-              <div className="flex justify-between gap-2">
-                <dt>Gửi lúc</dt>
-                <dd className="font-medium text-(--chu)">
-                  {formatVietnamTimestamp(citation.sentAt)}
-                </dd>
-              </div>
-            </dl>
+                {citation.sender ? (
+                  <div className="flex justify-between gap-2">
+                    <dt>Người gửi</dt>
+                    <dd className="font-medium text-(--chu)">
+                      {citation.sender}
+                    </dd>
+                  </div>
+                ) : null}
+                <div className="flex justify-between gap-2">
+                  <dt>Gửi lúc</dt>
+                  <dd className="font-medium text-(--chu)">
+                    {formatVietnamTimestamp(citation.sentAt)}
+                  </dd>
+                </div>
+              </dl>
 
-            {citation.webUrl ? (
-              <div className="mt-2.5 border-t border-(--ke) pt-2">
-                <a
-                  href={citation.webUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 text-xs font-semibold text-(--muc) hover:underline"
-                >
-                  <span>Mở thư gốc trong Gmail</span>
-                  <span aria-hidden="true">↗</span>
-                </a>
-              </div>
-            ) : null}
-          </div>
-        ))}
+              {citation.webUrl || canSplit ? (
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-(--ke) pt-2.5">
+                  {citation.webUrl ? (
+                    <a
+                      href={citation.webUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-xs font-semibold text-(--muc) hover:underline"
+                    >
+                      <span>
+                        {citation.source === "gmail"
+                          ? "Mở thư gốc trong Gmail"
+                          : "Mở thư gốc"}
+                      </span>
+                      <span aria-hidden="true">↗</span>
+                    </a>
+                  ) : (
+                    <span />
+                  )}
+
+                  {canSplit ? (
+                    <button
+                      type="button"
+                      disabled={busy || Boolean(splittingCitationId)}
+                      onClick={() => onSplitCitation(citationKey)}
+                      title="Tách thông báo này ra thành một mục nháp riêng"
+                      className="rounded-full border border-(--vien-nhap) bg-(--ban) px-3 py-1 text-[11px] font-semibold text-(--chu) transition-colors hover:border-(--muc) hover:bg-(--muc-nhat) hover:text-(--muc) disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      {isSplittingThis ? "Đang tách..." : "Tách"}
+                    </button>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+          );
+        })}
       </section>
     </div>
   );
@@ -691,6 +734,9 @@ export function DraftSidebar({
   const [searchQuery, setSearchQuery] = useState("");
   const [ignoredOpen, setIgnoredOpen] = useState(true);
   const [busyItemId, setBusyItemId] = useState<string | null>(null);
+  const [splittingCitationId, setSplittingCitationId] = useState<string | null>(
+    null
+  );
   const [notice, setNotice] = useState<{
     tone: "success" | "error";
     text: string;
@@ -800,6 +846,27 @@ export function DraftSidebar({
     });
   }
 
+  async function handleSplitCitation(itemId: string, citationId: string) {
+    if (busyItemId || splittingCitationId) return;
+    setBusyItemId(itemId);
+    setSplittingCitationId(citationId);
+    setNotice(null);
+    const res = await splitCitationApi(itemId, citationId);
+    setBusyItemId(null);
+    setSplittingCitationId(null);
+
+    if (!res.ok) {
+      setNotice({ tone: "error", text: res.error });
+      return;
+    }
+
+    onScheduleUpdated?.(res.scheduleView);
+    setNotice({
+      tone: "success",
+      text: `Đã tách thành mục nháp mới “${res.newItem.title}”. Lần sau thông báo này sẽ không bị gộp lại.`,
+    });
+  }
+
   const normalizedQuery = normalizeSearch(searchQuery);
   const matchesQuery = (item: ScheduleItemView) => {
     if (!normalizedQuery) return true;
@@ -873,10 +940,14 @@ export function DraftSidebar({
           key={selectedItem.id}
           item={selectedItem}
           busy={busyItemId === selectedItem.id}
+          splittingCitationId={splittingCitationId}
           onBack={() => setSelectedId(null)}
           onApprove={() => void handleApprove(selectedItem.id)}
           onEdit={(patch) => handleEdit(selectedItem.id, patch)}
           onDismiss={() => void handleDismiss(selectedItem.id)}
+          onSplitCitation={(citationId) =>
+            void handleSplitCitation(selectedItem.id, citationId)
+          }
         />
       ) : (
         <>

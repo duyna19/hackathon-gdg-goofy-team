@@ -71,6 +71,18 @@ export type ItemActionResult =
       missingFields?: Array<"date" | "startTime">;
     };
 
+export type SplitCitationResult =
+  | {
+      ok: true;
+      originalItem: ScheduleItemView;
+      newItem: ScheduleItemView;
+    }
+  | {
+      ok: false;
+      code: ItemActionErrorCode;
+      error: string;
+    };
+
 export interface ExtractedSnapshot {
   kind: ScheduleKind;
   title: string;
@@ -82,9 +94,11 @@ export interface ExtractedSnapshot {
   priority: PriorityLevel;
   isRecurring?: boolean;
   isCancelled?: boolean;
+  quoteVerified?: boolean;
 }
 
 export interface Citation {
+  id?: string;
   noticeKey: string;
   source: SourcePlatform;
   externalId: string;
@@ -93,6 +107,7 @@ export interface Citation {
   sentAt: string; // ISO-8601
   quote?: string; // Verbatim quote verified against notice text; omitted if unverified
   webUrl?: string;
+  contentHash?: string; // One-way SHA-256 fingerprint; contains zero plaintext
   extractedSnapshot?: ExtractedSnapshot;
 }
 
@@ -321,6 +336,7 @@ export interface SyncConnectionResult {
   status: "synced" | "skipped_locked" | "not_found" | "error";
   fetchedCount: number;
   createdItemIds: string[];
+  mergedItemIds?: string[];
   filteredCount: number;
   pushSent: boolean;
   lastSyncedAt?: string;
@@ -353,11 +369,13 @@ export interface QuickPasteInput {
 export interface QuickPasteResult {
   status:
     | "extracted"
+    | "duplicate"
     | "filtered_no_schedule"
     | "filtered_past_only"
     | "quota_exceeded"
     | "ai_error";
   createdItems: ScheduleItemView[];
+  mergedItems?: ScheduleItemView[];
   filteredPastCount: number;
   remainingDemoAiCalls?: number;
   message: string;
