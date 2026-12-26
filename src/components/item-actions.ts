@@ -90,6 +90,25 @@ export async function dismissItemApi(
   }
 }
 
+export async function removeOfficialItemApi(
+  itemId: string
+): Promise<ClientItemActionResult> {
+  try {
+    const res = await fetch(`/api/items/${encodeURIComponent(itemId)}/remove`, {
+      method: "POST",
+    });
+    return parseItemActionResponse(
+      res,
+      "Không thể gỡ mục lịch khỏi Lịch chính thức lúc này."
+    );
+  } catch {
+    return {
+      ok: false,
+      error: "Lỗi kết nối máy chủ khi gỡ mục lịch.",
+    };
+  }
+}
+
 export async function restoreItemApi(
   itemId: string
 ): Promise<ClientItemActionResult> {
