@@ -1,0 +1,32 @@
+@import "tailwindcss";
+
+:root {
+  --thanh: #4b5548;
+  --muc: #4b5548;
+  --dai: #dce8d5;
+  --muc-nhat: #dce8d5;
+  --qua: #dce8d5;
+  --ban: #f5f2e9;
+  --giay: #fdfcf8;
+  --ke: #ddd9cb;
+  --nhap: #c9b99f;
+  --vien-nhap: #7d6a4a;
+  --chu: #2c332a;
+  --chi: #636a5e;
+  --do: #a23b29;
+  --do-nhat: #f7e6e0;
+  --da: #eadfc9;
+}
+
+html,
+body {
+  height: 100%;
+  background-color: var(--ban);
+  color: var(--chu);
+  font-variant-numeric: tabular-nums;
+  overflow-x: hidden;
+}
+
+* {
+  box-sizing: border-box;
+}
