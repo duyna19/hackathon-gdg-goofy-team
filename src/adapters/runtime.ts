@@ -6,8 +6,11 @@ import type {
   PushSender,
   Store,
 } from "@/core/ports";
+import { makeNoticeKey } from "@/core/rules";
 import type { AiBatchOutput, RawNotice } from "@/core/types";
+import { isTokenEncryptionConfigured } from "./crypto";
 import { DEFAULT_GEMINI_MODEL, GeminiAiReader } from "./gemini-reader";
+import { GmailNoticeSource } from "./gmail-source";
 import { MemoryStore } from "./memory-store";
 import { SupabaseStore } from "./supabase-store";
 
@@ -84,12 +87,68 @@ export function createServerAiReader(): AiReader {
   return new GeminiAiReader({ apiKey, model });
 }
 
+export interface GoogleOAuthConfig {
+  clientId: string;
+  clientSecret: string;
+  redirectUri: string;
+}
+
+export function getGoogleOAuthConfig(
+  requestOrigin?: string
+): GoogleOAuthConfig | null {
+  const clientId = process.env.GOOGLE_CLIENT_ID?.trim();
+  const clientSecret = process.env.GOOGLE_CLIENT_SECRET?.trim();
+  if (!clientId || !clientSecret) return null;
+
+  const configuredRedirect = process.env.GOOGLE_REDIRECT_URI?.trim();
+  const appUrl = process.env.APP_URL?.trim()?.replace(/\/+$/, "");
+  const baseOrigin = appUrl || requestOrigin?.replace(/\/+$/, "") || "";
+  const redirectUri =
+    configuredRedirect ||
+    (baseOrigin ? `${baseOrigin}/api/auth/gmail/callback` : "");
+
+  if (!redirectUri) return null;
+
+  return { clientId, clientSecret, redirectUri };
+}
+
+export function createServerNoticeSource(store: Store): NoticeSource {
+  const clientId = process.env.GOOGLE_CLIENT_ID?.trim();
+  const clientSecret = process.env.GOOGLE_CLIENT_SECRET?.trim();
+  if (!clientId || !clientSecret || !isTokenEncryptionConfigured()) {
+    return new UnconfiguredNoticeSource();
+  }
+
+  return new GmailNoticeSource({
+    clientId,
+    clientSecret,
+    isAlreadyProcessed: async (userId, externalId) =>
+      store.hasProcessedNotice(userId, makeNoticeKey("gmail", externalId)),
+    onTokenRefreshed: async ({
+      connectionId,
+      encryptedAccessToken,
+      tokenExpiresAt,
+    }) => {
+      const active = await store.listActiveConnections();
+      const target = active.find((c) => c.id === connectionId);
+      if (target) {
+        await store.upsertConnection({
+          ...target,
+          encryptedAccessToken,
+          tokenExpiresAt,
+        });
+      }
+    },
+  });
+}
+
 export function getServerCore(): UniFlowCore {
+  const store = createServerStore();
   return createUniFlowCore(
     {
-      noticeSource: new UnconfiguredNoticeSource(),
+      noticeSource: createServerNoticeSource(store),
       aiReader: createServerAiReader(),
-      store: createServerStore(),
+      store,
       pushSender: new UnconfiguredPushSender(),
       clock: new SystemClock(),
     },

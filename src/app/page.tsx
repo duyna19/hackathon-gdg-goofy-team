@@ -10,10 +10,18 @@ import {
 
 export const dynamic = "force-dynamic";
 
-export default async function HomePage() {
-  const session = await getServerSession();
+export default async function HomePage({
+  searchParams,
+}: {
+  searchParams: Promise<{ auth_error?: string }>;
+}) {
+  const [{ auth_error: authError }, session] = await Promise.all([
+    searchParams,
+    getServerSession(),
+  ]);
+
   if (!session) {
-    return <LandingView />;
+    return <LandingView authError={authError} />;
   }
 
   const core = getServerCore();
@@ -36,6 +44,7 @@ export default async function HomePage() {
       draftItems={scheduleView.draftItems}
       officialItems={scheduleView.officialItems}
       ignoredItems={scheduleView.ignoredItems}
+      connections={scheduleView.connections}
       isDemo={session.isDemo}
       health={health}
     />

@@ -16,6 +16,7 @@ import {
 import type {
   EditScheduleItemPatch,
   HealthStatus,
+  PublicConnectionSummary,
   ScheduleItemView,
   ScheduleView,
   WeekSummary,
@@ -29,6 +30,7 @@ import {
   restoreItemApi,
 } from "./item-actions";
 import { OfficialItemModal } from "./OfficialItemModal";
+import { SyncBar } from "./SyncBar";
 
 export interface CalendarShellProps {
   serverNowIso?: string;
@@ -40,6 +42,7 @@ export interface CalendarShellProps {
   draftItems: ScheduleItemView[];
   officialItems: ScheduleItemView[];
   ignoredItems: ScheduleItemView[];
+  connections?: PublicConnectionSummary[];
   isDemo: boolean;
   health: HealthStatus;
 }
@@ -96,6 +99,7 @@ export function CalendarShell({
   draftItems: initialDraftItems,
   officialItems: initialOfficialItems,
   ignoredItems: initialIgnoredItems,
+  connections: initialConnections = [],
   isDemo,
   health,
 }: CalendarShellProps) {
@@ -143,22 +147,26 @@ export function CalendarShell({
     useState<ScheduleItemView[]>(initialOfficialItems);
   const [ignoredItems, setIgnoredItems] =
     useState<ScheduleItemView[]>(initialIgnoredItems);
-
   const [selectedDraftId, setSelectedDraftId] = useState<string | null>(null);
   const [selectedOfficialId, setSelectedOfficialId] = useState<string | null>(
     null
   );
   const [officialActionBusy, setOfficialActionBusy] = useState(false);
+  const [connections, setConnections] =
+    useState<PublicConnectionSummary[]>(initialConnections);
   const [mobileDraftOpen, setMobileDraftOpen] = useState(false);
   const [bannerNotice, setBannerNotice] = useState<{
     text: string;
     undoRestoreItemId?: string;
   } | null>(null);
 
+  const gmailConnection = connections.find((c) => c.source === "gmail");
+
   function handleScheduleUpdated(nextView: ScheduleView) {
     setDraftItems(nextView.draftItems);
     setOfficialItems(nextView.officialItems);
     setIgnoredItems(nextView.ignoredItems);
+    setConnections(nextView.connections);
     setLiveNowIso(nextView.serverNowIso);
   }
 
@@ -298,7 +306,6 @@ export function CalendarShell({
       text: `Đã khôi phục “${res.item.title}” về Lịch nháp.`,
     });
   }
-
   const draftCount = draftItems.length;
   const totalInWeek =
     viewedWeekSummary.pastCount +
@@ -309,6 +316,10 @@ export function CalendarShell({
   const headerRight = (
     <>
       <StorageStatusPill health={health} />
+      <SyncBar
+        connection={gmailConnection}
+        onScheduleUpdated={handleScheduleUpdated}
+      />
       <Link
         href="/dan-nhanh"
         className="inline-flex items-center gap-1.5 rounded-full bg-(--muc) px-3.5 py-2 text-xs font-semibold text-white transition-opacity hover:opacity-90 sm:px-4 sm:text-sm"
