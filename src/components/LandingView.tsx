@@ -41,7 +41,7 @@ const AUTH_ERROR_MESSAGES: Record<
   not_configured: {
     title: "Chưa cấu hình kết nối Gmail trên máy chủ này",
     detail:
-      "Môi trường hiện tại chưa thiết lập GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET hoặc TOKEN_ENCRYPTION_KEY. Bạn vẫn có thể bấm Xem thử để trải nghiệm bằng Dán nhanh.",
+      "Môi trường hiện tại chưa thiết lập GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET hoặc TOKEN_ENCRYPTION_KEY. Bạn vẫn có thể bấm Xem thử để dùng dữ liệu mẫu.",
     canRetryGmail: false,
   },
   oauth_failed: {
@@ -199,7 +199,7 @@ export function LandingView({ redirectTo, authError }: LandingViewProps) {
           </button>
         </div>
         <p className="mt-3 text-xs text-(--chi)">
-          Kết nối cùng một tài khoản Gmail trên điện thoại và máy tính để xem
+          Xem thử dùng thông báo giả lập, không cần kết nối. Kết nối cùng một tài khoản Gmail trên điện thoại và máy tính để xem
           chung một lịch, tách biệt hoàn toàn với tài khoản khác.
         </p>
       </main>

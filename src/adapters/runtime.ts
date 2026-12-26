@@ -13,6 +13,7 @@ import { DEFAULT_GEMINI_MODEL, GeminiAiReader } from "./gemini-reader";
 import { GmailNoticeSource } from "./gmail-source";
 import { MemoryStore } from "./memory-store";
 import { SupabaseStore } from "./supabase-store";
+import { WebPushSender } from "./web-push-sender";
 
 const DEFAULT_DEMO_AI_LIMIT = 10;
 
@@ -142,6 +143,24 @@ export function createServerNoticeSource(store: Store): NoticeSource {
   });
 }
 
+/** Public VAPID key for the browser, or null when push is not fully configured. */
+export function getVapidPublicKey(): string | null {
+  const publicKey = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY?.trim();
+  const privateKey = process.env.VAPID_PRIVATE_KEY?.trim();
+  const subject = process.env.VAPID_SUBJECT?.trim();
+  return publicKey && privateKey && subject ? publicKey : null;
+}
+
+function createServerPushSender(): PushSender {
+  const publicKey = getVapidPublicKey();
+  if (!publicKey) return new UnconfiguredPushSender();
+  return new WebPushSender({
+    publicKey,
+    privateKey: process.env.VAPID_PRIVATE_KEY!.trim(),
+    subject: process.env.VAPID_SUBJECT!.trim(),
+  });
+}
+
 export function getServerCore(): UniFlowCore {
   const store = createServerStore();
   return createUniFlowCore(
@@ -149,7 +168,7 @@ export function getServerCore(): UniFlowCore {
       noticeSource: createServerNoticeSource(store),
       aiReader: createServerAiReader(),
       store,
-      pushSender: new UnconfiguredPushSender(),
+      pushSender: createServerPushSender(),
       clock: new SystemClock(),
     },
     { demoAiLimit: getDemoAiLimit() }

@@ -270,12 +270,30 @@ export interface PushSubscriptionRecord {
 
 /**
  * Privacy invariant (#16): push payload contains ONLY title, time/count summary, and deep-link URL.
- * NEVER includes raw notice body, subject, or sender.
+ * NEVER includes raw notice body, subject, citation quote, or sender.
  */
 export interface PushPayload {
   title: string;
   body: string;
   url: string;
+}
+
+export interface RegisterPushSubscriptionInput {
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+}
+
+export type PushSubscriptionResult =
+  | { ok: true; deviceCount: number }
+  | { ok: false; code: "not_found" | "demo_not_allowed"; error: string };
+
+export interface LoadSampleDataResult {
+  status: "loaded" | "already_loaded" | "not_demo" | "quota_exceeded" | "ai_error";
+  noticeCount: number;
+  remainingDemoAiCalls?: number;
+  message: string;
+  error?: string;
 }
 
 export interface ConflictRef {

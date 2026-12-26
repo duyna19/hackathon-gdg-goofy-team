@@ -249,6 +249,10 @@ export class MemoryStore implements Store {
   }
 
   async savePushSubscription(sub: PushSubscriptionRecord): Promise<void> {
+    // A browser endpoint belongs to whoever enabled push on it last.
+    for (const [ownerId, subs] of this.pushSubscriptions) {
+      if (ownerId !== sub.userId) subs.delete(sub.endpoint);
+    }
     let userMap = this.pushSubscriptions.get(sub.userId);
     if (!userMap) {
       userMap = new Map<string, PushSubscriptionRecord>();

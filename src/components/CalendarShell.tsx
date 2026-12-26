@@ -30,6 +30,7 @@ import {
   restoreItemApi,
 } from "./item-actions";
 import { OfficialItemModal } from "./OfficialItemModal";
+import { SampleDataBanner } from "./SampleDataBanner";
 import { SyncBar } from "./SyncBar";
 import { useScheduleAutoRefresh } from "./useScheduleAutoRefresh";
 
@@ -46,6 +47,10 @@ export interface CalendarShellProps {
   connections?: PublicConnectionSummary[];
   isDemo: boolean;
   health: HealthStatus;
+  /** Item opened from a push (`/?item=<id>`). */
+  initialItemId?: string;
+  /** False while a Xem thử session still has to read the sample notices. */
+  sampleLoaded?: boolean;
 }
 
 function subscribeDesktopMedia(callback: () => void): () => void {
@@ -103,7 +108,18 @@ export function CalendarShell({
   connections: initialConnections = [],
   isDemo,
   health,
+  initialItemId,
+  sampleLoaded = true,
 }: CalendarShellProps) {
+  const linkedDraft = initialItemId
+    ? initialDraftItems.find((item) => item.id === initialItemId)
+    : undefined;
+  const linkedOfficial =
+    initialItemId && !linkedDraft
+      ? initialOfficialItems.find((item) => item.id === initialItemId)
+      : undefined;
+  const linkedDate =
+    linkedDraft?.pendingUpdate?.date ?? linkedDraft?.date ?? linkedOfficial?.date;
   const isDesktop = useSyncExternalStore(
     subscribeDesktopMedia,
     getDesktopMediaSnapshot,
@@ -141,25 +157,33 @@ export function CalendarShell({
     [nowVietnamTimeLabel]
   );
 
-  const [selectedDate, setSelectedDate] = useState<string>(vietnamDate);
+  const [selectedDate, setSelectedDate] = useState<string>(
+    linkedDate ?? vietnamDate
+  );
   const [draftItems, setDraftItems] =
     useState<ScheduleItemView[]>(initialDraftItems);
   const [officialItems, setOfficialItems] =
     useState<ScheduleItemView[]>(initialOfficialItems);
   const [ignoredItems, setIgnoredItems] =
     useState<ScheduleItemView[]>(initialIgnoredItems);
-  const [selectedDraftId, setSelectedDraftId] = useState<string | null>(null);
+  const [selectedDraftId, setSelectedDraftId] = useState<string | null>(
+    linkedDraft?.id ?? null
+  );
   const [selectedOfficialId, setSelectedOfficialId] = useState<string | null>(
-    null
+    linkedOfficial?.id ?? null
   );
   const [officialActionBusy, setOfficialActionBusy] = useState(false);
   const [connections, setConnections] =
     useState<PublicConnectionSummary[]>(initialConnections);
-  const [mobileDraftOpen, setMobileDraftOpen] = useState(false);
+  const [mobileDraftOpen, setMobileDraftOpen] = useState(Boolean(linkedDraft));
   const [bannerNotice, setBannerNotice] = useState<{
     text: string;
     undoRestoreItemId?: string;
-  } | null>(null);
+  } | null>(
+    initialItemId && !linkedDraft && !linkedOfficial
+      ? { text: "Mục này không còn trong Lịch nháp. Hãy xem danh sách Đã bỏ qua." }
+      : null
+  );
 
   const gmailConnection = connections.find((c) => c.source === "gmail");
 
@@ -369,7 +393,16 @@ export function CalendarShell({
       title="Lịch"
       isDemo={isDemo}
       headerRight={headerRight}
-      topBanner={expiredBanner}
+      topBanner={
+        isDemo ? (
+          <SampleDataBanner
+            initiallyLoaded={sampleLoaded}
+            onScheduleUpdated={handleScheduleUpdated}
+          />
+        ) : (
+          expiredBanner
+        )
+      }
     >
       {/* Center Region — Variant D Week / Day Calendar */}
       <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-(--giay)">

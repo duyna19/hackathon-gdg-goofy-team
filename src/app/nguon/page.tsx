@@ -1,4 +1,4 @@
-import { getServerCore } from "@/adapters/runtime";
+import { getServerCore, getVapidPublicKey } from "@/adapters/runtime";
 import { getServerSession } from "@/adapters/session";
 import { LandingView } from "@/components/LandingView";
 import { SourcesWorkspace } from "@/components/SourcesWorkspace";
@@ -22,6 +22,7 @@ export default async function SourcesPage() {
       initialSourcesView={sourcesView}
       isDemo={session.isDemo}
       health={health}
+      vapidPublicKey={getVapidPublicKey()}
     />
   );
 }

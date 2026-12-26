@@ -26,7 +26,9 @@ import {
   getVietnamWeekRange,
   getVietnamWeekRangeFromDateString,
 } from "./time";
+import { buildSampleDataset } from "./sample-data";
 import type {
+  AiBatchOutput,
   AiExtractedItem,
   ConnectGmailInput,
   ConnectGmailResult,
@@ -42,11 +44,15 @@ import type {
   HealthStatus,
   ItemActionResult,
   LiveSubjectsStatus,
+  LoadSampleDataResult,
   PublicConnectionSummary,
+  ProcessedNoticeRecord,
   PushPayload,
+  PushSubscriptionResult,
   QuickPasteInput,
   QuickPasteResult,
   RawNotice,
+  RegisterPushSubscriptionInput,
   ScheduleItem,
   ScheduleView,
   SourceEntryView,
@@ -106,6 +112,31 @@ export interface UniFlowCore {
     source: SourcePlatform
   ): Promise<SyncConnectionResult>;
   syncAllConnections(): Promise<SyncAllConnectionsResult>;
+  isSampleDataLoaded(userId: string): Promise<boolean>;
+  loadSampleData(userId: string): Promise<LoadSampleDataResult>;
+  registerPushSubscription(
+    userId: string,
+    input: RegisterPushSubscriptionInput
+  ): Promise<PushSubscriptionResult>;
+  unregisterPushSubscription(
+    userId: string,
+    endpoint: string
+  ): Promise<PushSubscriptionResult>;
+}
+
+function toExistingItemSummary(item: ScheduleItem): ExistingItemSummary {
+  return {
+    id: item.id,
+    kind: item.kind,
+    status: item.status,
+    title: item.title,
+    course: item.course,
+    date: item.date,
+    startTime: item.startTime,
+    endTime: item.endTime,
+    location: item.location,
+    isCancelled: item.isCancelled,
+  };
 }
 
 const FILTERED_REASON_LABELS: Record<FilteredReason, string> = {
@@ -304,6 +335,175 @@ export function createUniFlowCore(
 ): UniFlowCore {
   const demoAiLimit = config.demoAiLimit ?? DEFAULT_DEMO_AI_LIMIT;
 
+  /** Applies one validated AI batch to a student's schedule. Shared by sync and Xem thử. */
+  async function ingestExtractedBatch(input: {
+    userId: string;
+    notices: RawNotice[];
+    aiOutput: AiBatchOutput;
+    existing: ScheduleItem[];
+    splitBlocks: SplitBlock[];
+    now: Date;
+  }): Promise<{
+    createdItems: ScheduleItem[];
+    updatedItems: ScheduleItem[];
+    mergedItemIds: string[];
+    filteredCount: number;
+  }> {
+    const { userId, notices, aiOutput, existing, splitBlocks, now } = input;
+    const nowIso = now.toISOString();
+    const createdItems: ScheduleItem[] = [];
+    const updatedItems: ScheduleItem[] = [];
+    const mergedItemIds: string[] = [];
+    const processed: ProcessedNoticeRecord[] = [];
+    let filteredCount = 0;
+
+    const byExternalId = new Map(
+      aiOutput.results.map((r) => [r.externalId, r])
+    );
+    const batchState = createBatchIngestionState(existing, splitBlocks);
+
+    for (const notice of notices) {
+      const key = makeNoticeKey(notice.source, notice.externalId);
+      await deps.store.clearRetryCount(userId, key);
+      const result = byExternalId.get(notice.externalId);
+
+      if (!result || !result.hasSchedule || result.items.length === 0) {
+        filteredCount += 1;
+        await deps.store.addFilteredNotice({
+          id: globalThis.crypto.randomUUID(),
+          userId,
+          noticeKey: key,
+          source: notice.source,
+          externalId: notice.externalId,
+          sentAt: notice.sentAt,
+          reason: "no_schedule",
+          webUrl: notice.webUrl,
+        });
+        processed.push({
+          userId,
+          noticeKey: key,
+          source: notice.source,
+          externalId: notice.externalId,
+          sentAt: notice.sentAt,
+          outcome: "filtered",
+        });
+        continue;
+      }
+
+      const { kept } = filterAndNormalizeExtractedItems(
+        result.items,
+        now
+      );
+
+      if (kept.length === 0) {
+        filteredCount += 1;
+        await deps.store.addFilteredNotice({
+          id: globalThis.crypto.randomUUID(),
+          userId,
+          noticeKey: key,
+          source: notice.source,
+          externalId: notice.externalId,
+          sentAt: notice.sentAt,
+          reason: "past_event",
+          webUrl: notice.webUrl,
+        });
+        processed.push({
+          userId,
+          noticeKey: key,
+          source: notice.source,
+          externalId: notice.externalId,
+          sentAt: notice.sentAt,
+          outcome: "filtered",
+        });
+        continue;
+      }
+
+      const contentHash = await computeNoticeContentHash(
+        notice.source,
+        notice.text
+      );
+      let createdForNotice = 0;
+
+      for (const extracted of kept) {
+        const applied = applyExtractedItemToBatch(
+          batchState,
+          userId,
+          notice,
+          extracted,
+          nowIso,
+          contentHash
+        );
+        if (applied.outcome === "created") {
+          createdForNotice += 1;
+        }
+      }
+
+      processed.push({
+        userId,
+        noticeKey: key,
+        source: notice.source,
+        externalId: notice.externalId,
+        sentAt: notice.sentAt,
+        outcome: createdForNotice > 0 ? "extracted" : "duplicate",
+      });
+    }
+
+    const itemsToSave = Array.from(batchState.dirtyItemIds)
+      .map((id) => batchState.itemsById.get(id))
+      .filter((item): item is ScheduleItem => Boolean(item));
+    if (itemsToSave.length > 0) {
+      await deps.store.saveItems(userId, itemsToSave);
+    }
+
+    // Mark notices only after their items are saved, so a failed save is retried next time.
+    for (const record of processed) {
+      await deps.store.markNoticeProcessed(userId, record);
+    }
+
+    for (const id of batchState.createdItemIds) {
+      const item = batchState.itemsById.get(id);
+      if (item) createdItems.push(item);
+    }
+    for (const id of batchState.updatedItemIds) {
+      const item = batchState.itemsById.get(id);
+      if (item) updatedItems.push(item);
+    }
+    for (const id of batchState.mergedItemIds) {
+      mergedItemIds.push(id);
+    }
+
+    return { createdItems, updatedItems, mergedItemIds, filteredCount };
+  }
+
+  /** Sends one push to every device. A push failure never fails the sync that triggered it. */
+  async function sendPushToDevices(
+    userId: string,
+    items: ScheduleItem[]
+  ): Promise<boolean> {
+    if (items.length === 0) return false;
+    try {
+      const subscriptions = await deps.store.listPushSubscriptions(userId);
+      if (subscriptions.length === 0) return false;
+      const payload = buildPushPayload(items);
+      const outcomes = await Promise.all(
+        subscriptions.map(async (sub) => {
+          try {
+            const res = await deps.pushSender.send(sub, payload);
+            if (!res.ok && res.gone) {
+              await deps.store.deletePushSubscription(userId, sub.endpoint);
+            }
+            return res.ok;
+          } catch {
+            return false;
+          }
+        })
+      );
+      return outcomes.some(Boolean);
+    } catch {
+      return false;
+    }
+  }
+
   const core: UniFlowCore = {
     async checkHealth(): Promise<HealthStatus> {
       const checkedAt = deps.clock.now().toISOString();
@@ -443,18 +643,9 @@ export function createUniFlowCore(
         deps.store.listItems(userId),
         deps.store.listSplitBlocks(userId),
       ]);
-      const existingSummaries: ExistingItemSummary[] = existing.map((i) => ({
-        id: i.id,
-        kind: i.kind,
-        status: i.status,
-        title: i.title,
-        course: i.course,
-        date: i.date,
-        startTime: i.startTime,
-        endTime: i.endTime,
-        location: i.location,
-        isCancelled: i.isCancelled,
-      }));
+      const existingSummaries: ExistingItemSummary[] = existing.map(
+        toExistingItemSummary
+      );
 
       let validatedOutput;
       try {
@@ -651,6 +842,161 @@ export function createUniFlowCore(
         remainingDemoAiCalls,
         message: `Đã trích xuất ${createdViews.length} mục lịch vào Lịch nháp${pastSuffix}.`,
       };
+    },
+
+    async isSampleDataLoaded(userId: string): Promise<boolean> {
+      const user = await deps.store.getUser(userId);
+      if (!user) return false;
+      const { notices } = buildSampleDataset(new Date(user.createdAt));
+      const last = notices[notices.length - 1].notice;
+      return deps.store.hasProcessedNotice(
+        userId,
+        makeNoticeKey(last.source, last.externalId)
+      );
+    },
+
+    async loadSampleData(userId: string): Promise<LoadSampleDataResult> {
+      const user = await deps.store.getUser(userId);
+      if (!user?.isDemo) {
+        return {
+          status: "not_demo",
+          noticeCount: 0,
+          message: "Dữ liệu mẫu chỉ dùng trong phiên Xem thử.",
+        };
+      }
+
+      // Dates are anchored to the day the session started, so a retry keeps the same story.
+      const dataset = buildSampleDataset(new Date(user.createdAt));
+      const notices = dataset.notices.map((entry) => entry.notice);
+      const alreadyLoaded: LoadSampleDataResult = {
+        status: "already_loaded",
+        noticeCount: notices.length,
+        message: "Dữ liệu mẫu đã có trong phiên này.",
+      };
+      if (await core.isSampleDataLoaded(userId)) return alreadyLoaded;
+
+      const now = deps.clock.now();
+      const nowIso = now.toISOString();
+      const before = await deps.store.listItems(userId);
+      const seedsToAdd = dataset.officialItems
+        .filter((seed) => {
+          const key = makeNoticeKey(seed.notice.source, seed.notice.externalId);
+          return !before.some((item) =>
+            item.citations.some((c) => c.noticeKey === key)
+          );
+        })
+        .map(
+          (seed): ScheduleItem => ({
+            ...buildItemFromExtraction(
+              userId,
+              seed.notice,
+              seed.extracted,
+              nowIso
+            ),
+            status: "approved",
+            isNew: false,
+          })
+        );
+      if (seedsToAdd.length > 0) {
+        await deps.store.saveItems(userId, seedsToAdd);
+      }
+
+      const quota = await deps.store.incrementDemoAiCalls(userId, demoAiLimit);
+      const remainingDemoAiCalls = Math.max(0, demoAiLimit - quota.count);
+      if (!quota.allowed) {
+        return {
+          status: "quota_exceeded",
+          noticeCount: notices.length,
+          remainingDemoAiCalls: 0,
+          message: `Phiên Xem thử đã hết ${demoAiLimit} lượt gọi AI. Bạn vẫn dùng được các mục đang có, hoặc bắt đầu một phiên mới.`,
+        };
+      }
+
+      let aiOutput: AiBatchOutput;
+      try {
+        const existingForAi = await deps.store.listItems(userId);
+        aiOutput = validateAiBatchOutput(
+          await deps.aiReader.extractBatch({
+            notices,
+            existingItems: existingForAi.map(toExistingItemSummary),
+            nowIso,
+          }),
+          notices.map((n) => n.externalId)
+        );
+      } catch (err) {
+        return {
+          status: "ai_error",
+          noticeCount: notices.length,
+          remainingDemoAiCalls,
+          message:
+            "AI chưa đọc được bộ thông báo mẫu lúc này. Bạn có thể thử lại.",
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+
+      // The page may have been reloaded while the AI was reading: let the first finisher win.
+      if (await core.isSampleDataLoaded(userId)) {
+        return { ...alreadyLoaded, remainingDemoAiCalls };
+      }
+
+      const [existing, splitBlocks] = await Promise.all([
+        deps.store.listItems(userId),
+        deps.store.listSplitBlocks(userId),
+      ]);
+      await ingestExtractedBatch({
+        userId,
+        notices,
+        aiOutput,
+        existing,
+        splitBlocks,
+        now,
+      });
+
+      return {
+        status: "loaded",
+        noticeCount: notices.length,
+        remainingDemoAiCalls,
+        message: `AI đã đọc xong ${notices.length} thông báo mẫu.`,
+      };
+    },
+
+    async registerPushSubscription(
+      userId: string,
+      input: RegisterPushSubscriptionInput
+    ): Promise<PushSubscriptionResult> {
+      const user = await deps.store.getUser(userId);
+      if (!user) {
+        return {
+          ok: false,
+          code: "not_found",
+          error: "Không tìm thấy tài khoản.",
+        };
+      }
+      if (user.isDemo) {
+        return {
+          ok: false,
+          code: "demo_not_allowed",
+          error: "Xem thử không gửi push. Hãy kết nối Gmail để dùng push.",
+        };
+      }
+      await deps.store.savePushSubscription({
+        id: globalThis.crypto.randomUUID(),
+        userId,
+        endpoint: input.endpoint,
+        p256dh: input.p256dh,
+        auth: input.auth,
+      });
+      const devices = await deps.store.listPushSubscriptions(userId);
+      return { ok: true, deviceCount: devices.length };
+    },
+
+    async unregisterPushSubscription(
+      userId: string,
+      endpoint: string
+    ): Promise<PushSubscriptionResult> {
+      await deps.store.deletePushSubscription(userId, endpoint);
+      const devices = await deps.store.listPushSubscriptions(userId);
+      return { ok: true, deviceCount: devices.length };
     },
 
     async approveItem(
@@ -1336,18 +1682,9 @@ export function createUniFlowCore(
             deps.store.listItems(userId),
             deps.store.listSplitBlocks(userId),
           ]);
-          const existingSummaries: ExistingItemSummary[] = existing.map((i) => ({
-            id: i.id,
-            kind: i.kind,
-            status: i.status,
-            title: i.title,
-            course: i.course,
-            date: i.date,
-            startTime: i.startTime,
-            endTime: i.endTime,
-            location: i.location,
-            isCancelled: i.isCancelled,
-          }));
+          const existingSummaries: ExistingItemSummary[] = existing.map(
+        toExistingItemSummary
+      );
 
           let aiOutput;
           try {
@@ -1418,115 +1755,18 @@ export function createUniFlowCore(
             };
           }
 
-          const byExternalId = new Map(
-            aiOutput.results.map((r) => [r.externalId, r])
-          );
-          const batchState = createBatchIngestionState(existing, splitBlocks);
-
-          for (const notice of unseenNotices) {
-            const key = makeNoticeKey(notice.source, notice.externalId);
-            await deps.store.clearRetryCount(userId, key);
-            const result = byExternalId.get(notice.externalId);
-
-            if (!result || !result.hasSchedule || result.items.length === 0) {
-              filteredCount += 1;
-              await deps.store.addFilteredNotice({
-                id: globalThis.crypto.randomUUID(),
-                userId,
-                noticeKey: key,
-                source: notice.source,
-                externalId: notice.externalId,
-                sentAt: notice.sentAt,
-                reason: "no_schedule",
-                webUrl: notice.webUrl,
-              });
-              await deps.store.markNoticeProcessed(userId, {
-                userId,
-                noticeKey: key,
-                source: notice.source,
-                externalId: notice.externalId,
-                sentAt: notice.sentAt,
-                outcome: "filtered",
-              });
-              continue;
-            }
-
-            const { kept } = filterAndNormalizeExtractedItems(
-              result.items,
-              now
-            );
-
-            if (kept.length === 0) {
-              filteredCount += 1;
-              await deps.store.addFilteredNotice({
-                id: globalThis.crypto.randomUUID(),
-                userId,
-                noticeKey: key,
-                source: notice.source,
-                externalId: notice.externalId,
-                sentAt: notice.sentAt,
-                reason: "past_event",
-                webUrl: notice.webUrl,
-              });
-              await deps.store.markNoticeProcessed(userId, {
-                userId,
-                noticeKey: key,
-                source: notice.source,
-                externalId: notice.externalId,
-                sentAt: notice.sentAt,
-                outcome: "filtered",
-              });
-              continue;
-            }
-
-            const contentHash = await computeNoticeContentHash(
-              notice.source,
-              notice.text
-            );
-            let createdForNotice = 0;
-
-            for (const extracted of kept) {
-              const applied = applyExtractedItemToBatch(
-                batchState,
-                userId,
-                notice,
-                extracted,
-                nowIso,
-                contentHash
-              );
-              if (applied.outcome === "created") {
-                createdForNotice += 1;
-              }
-            }
-
-            await deps.store.markNoticeProcessed(userId, {
-              userId,
-              noticeKey: key,
-              source: notice.source,
-              externalId: notice.externalId,
-              sentAt: notice.sentAt,
-              outcome: createdForNotice > 0 ? "extracted" : "duplicate",
-            });
-          }
-
-          const itemsToSave = Array.from(batchState.dirtyItemIds)
-            .map((id) => batchState.itemsById.get(id))
-            .filter((item): item is ScheduleItem => Boolean(item));
-          if (itemsToSave.length > 0) {
-            await deps.store.saveItems(userId, itemsToSave);
-          }
-
-          for (const id of batchState.createdItemIds) {
-            const item = batchState.itemsById.get(id);
-            if (item) createdItems.push(item);
-          }
-          for (const id of batchState.updatedItemIds) {
-            const item = batchState.itemsById.get(id);
-            if (item) updatedItems.push(item);
-          }
-          for (const id of batchState.mergedItemIds) {
-            mergedItemIds.push(id);
-          }
+          const ingested = await ingestExtractedBatch({
+            userId,
+            notices: unseenNotices,
+            aiOutput,
+            existing,
+            splitBlocks,
+            now,
+          });
+          createdItems.push(...ingested.createdItems);
+          updatedItems.push(...ingested.updatedItems);
+          mergedItemIds.push(...ingested.mergedItemIds);
+          filteredCount += ingested.filteredCount;
         }
 
         const latestConn =
@@ -1539,22 +1779,10 @@ export function createUniFlowCore(
           lastSyncError: undefined,
         });
 
-        let pushSent = false;
-        const pushItems = [...createdItems, ...updatedItems];
-        if (pushItems.length > 0) {
-          const subscriptions = await deps.store.listPushSubscriptions(userId);
-          if (subscriptions.length > 0) {
-            const payload = buildPushPayload(pushItems);
-            for (const sub of subscriptions) {
-              const sendRes = await deps.pushSender.send(sub, payload);
-              if (sendRes.ok) {
-                pushSent = true;
-              } else if (sendRes.gone) {
-                await deps.store.deletePushSubscription(userId, sub.endpoint);
-              }
-            }
-          }
-        }
+        const pushSent = await sendPushToDevices(userId, [
+          ...createdItems,
+          ...updatedItems,
+        ]);
 
         return {
           connectionId: connection.id,

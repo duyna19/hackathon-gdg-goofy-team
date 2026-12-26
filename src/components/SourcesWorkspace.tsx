@@ -10,11 +10,13 @@ import type {
   SourcesView,
 } from "@/core/types";
 import { AppShell } from "./AppShell";
+import { PushSettings } from "./PushSettings";
 
 export interface SourcesWorkspaceProps {
   initialSourcesView: SourcesView;
   isDemo: boolean;
   health: HealthStatus;
+  vapidPublicKey: string | null;
 }
 
 interface DisconnectApiResponse {
@@ -38,6 +40,7 @@ export function SourcesWorkspace({
   initialSourcesView,
   isDemo,
   health,
+  vapidPublicKey,
 }: SourcesWorkspaceProps) {
   const router = useRouter();
   const [sourcesView, setSourcesView] =
@@ -359,6 +362,8 @@ export function SourcesWorkspace({
               </div>
             ) : null}
           </section>
+
+          <PushSettings isDemo={isDemo} vapidPublicKey={vapidPublicKey} />
 
           {/* Outlook & Teams Cards */}
           <section className="rounded-lg border border-(--ke) bg-(--giay) p-5">

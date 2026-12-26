@@ -11,6 +11,8 @@ import type {
   RawNotice,
 } from "@/core/types";
 
+const AI_TIMEOUT_MS = 50_000;
+
 export const DEFAULT_GEMINI_MODEL = "gemini-3.8-flash";
 
 const EXTRACTION_RESPONSE_SCHEMA: Schema = {
@@ -146,6 +148,8 @@ export class GeminiAiReader implements AiReader {
       config: {
         systemInstruction: SYSTEM_INSTRUCTION,
         temperature: 0.1,
+        // Fail before the 60-second route limit so the app can offer a retry.
+        abortSignal: AbortSignal.timeout(AI_TIMEOUT_MS),
         responseMimeType: "application/json",
         responseSchema: EXTRACTION_RESPONSE_SCHEMA,
       },

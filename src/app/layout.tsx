@@ -9,6 +9,7 @@ const beVietnamPro = Be_Vietnam_Pro({
 });
 
 export const metadata: Metadata = {
+  appleWebApp: { capable: true, title: "UniFlow" },
   title: "UniFlow — Lịch học tập thông minh",
   description:
     "Gom thông báo học tập thành lịch nháp có trích dẫn nguyên văn, giúp sinh viên duyệt nhanh vào lịch chính thức.",

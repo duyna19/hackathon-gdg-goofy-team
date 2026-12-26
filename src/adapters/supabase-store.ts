@@ -504,6 +504,14 @@ export class SupabaseStore implements Store {
   }
 
   async savePushSubscription(sub: PushSubscriptionRecord): Promise<void> {
+    // A browser endpoint belongs to whoever enabled push on it last.
+    const { error: releaseError } = await this.client
+      .from("push_subscriptions")
+      .delete()
+      .eq("endpoint", sub.endpoint)
+      .neq("user_id", sub.userId);
+    if (releaseError) throw new Error(releaseError.message);
+
     const { error } = await this.client.from("push_subscriptions").upsert(
       {
         id: sub.id,

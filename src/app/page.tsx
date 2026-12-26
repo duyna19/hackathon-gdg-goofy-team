@@ -13,9 +13,9 @@ export const dynamic = "force-dynamic";
 export default async function HomePage({
   searchParams,
 }: {
-  searchParams: Promise<{ auth_error?: string }>;
+  searchParams: Promise<{ auth_error?: string; item?: string | string[] }>;
 }) {
-  const [{ auth_error: authError }, session] = await Promise.all([
+  const [{ auth_error: authError, item }, session] = await Promise.all([
     searchParams,
     getServerSession(),
   ]);
@@ -25,9 +25,10 @@ export default async function HomePage({
   }
 
   const core = getServerCore();
-  const [health, scheduleView] = await Promise.all([
+  const [health, scheduleView, sampleLoaded] = await Promise.all([
     core.checkHealth(),
     core.getScheduleView(session.userId),
+    session.isDemo ? core.isSampleDataLoaded(session.userId) : true,
   ]);
 
   const now = new Date(scheduleView.serverNowIso);
@@ -47,6 +48,8 @@ export default async function HomePage({
       connections={scheduleView.connections}
       isDemo={session.isDemo}
       health={health}
+      initialItemId={typeof item === "string" ? item : undefined}
+      sampleLoaded={sampleLoaded}
     />
   );
 }
