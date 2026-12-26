@@ -1,5 +1,15 @@
 const VIETNAM_OFFSET_MS = 7 * 60 * 60 * 1000;
 
+const VIETNAM_WEEKDAYS = [
+  "Chủ nhật",
+  "Thứ Hai",
+  "Thứ Ba",
+  "Thứ Tư",
+  "Thứ Năm",
+  "Thứ Sáu",
+  "Thứ Bảy",
+] as const;
+
 function toVietnamShiftedDate(date: Date): Date {
   return new Date(date.getTime() + VIETNAM_OFFSET_MS);
 }
@@ -18,6 +28,25 @@ export function getVietnamDateString(date: Date): string {
 export function getVietnamTimeString(date: Date): string {
   const vn = toVietnamShiftedDate(date);
   return `${pad2(vn.getUTCHours())}:${pad2(vn.getUTCMinutes())}`;
+}
+
+/** Returns Vietnamese weekday name in Asia/Ho_Chi_Minh (UTC+7). */
+export function getVietnamWeekdayName(date: Date): string {
+  const vn = toVietnamShiftedDate(date);
+  return VIETNAM_WEEKDAYS[vn.getUTCDay()] ?? "Thứ Hai";
+}
+
+/** Returns YYYY-MM-DDTHH:mm in Asia/Ho_Chi_Minh for <input type="datetime-local">. */
+export function formatVietnamDateTimeLocal(date: Date): string {
+  return `${getVietnamDateString(date)}T${getVietnamTimeString(date)}`;
+}
+
+/** Format an ISO-8601 timestamp as "HH:mm, D/M/YYYY" in Vietnam time. */
+export function formatVietnamTimestamp(isoStr: string): string {
+  const date = new Date(isoStr);
+  if (Number.isNaN(date.getTime())) return isoStr;
+  const datePart = formatVietnamDayMonth(getVietnamDateString(date), true);
+  return `${getVietnamTimeString(date)}, ${datePart}`;
 }
 
 /** Returns Monday–Sunday YYYY-MM-DD bounds containing `date` in Vietnam time. */

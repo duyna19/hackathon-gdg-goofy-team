@@ -7,8 +7,11 @@ import type {
   Store,
 } from "@/core/ports";
 import type { AiBatchOutput, RawNotice } from "@/core/types";
+import { DEFAULT_GEMINI_MODEL, GeminiAiReader } from "./gemini-reader";
 import { MemoryStore } from "./memory-store";
 import { SupabaseStore } from "./supabase-store";
+
+const DEFAULT_DEMO_AI_LIMIT = 10;
 
 class SystemClock implements Clock {
   now(): Date {
@@ -32,7 +35,9 @@ class UnconfiguredNoticeSource implements NoticeSource {
 
 class UnconfiguredAiReader implements AiReader {
   async extractBatch(): Promise<AiBatchOutput> {
-    throw new Error("Chưa cấu hình bộ đọc AI trên máy chủ.");
+    throw new Error(
+      "Chưa cấu hình khóa GEMINI_API_KEY trên máy chủ để đọc thông báo."
+    );
   }
 }
 
@@ -45,6 +50,14 @@ class UnconfiguredPushSender implements PushSender {
 const globalForUniFlow = globalThis as unknown as {
   __uniflowMemoryStore?: MemoryStore;
 };
+
+export function getDemoAiLimit(): number {
+  const parsed = Number(process.env.DEMO_AI_LIMIT);
+  if (Number.isFinite(parsed) && parsed > 0) {
+    return Math.floor(parsed);
+  }
+  return DEFAULT_DEMO_AI_LIMIT;
+}
 
 export function createServerStore(): Store {
   const url = process.env.SUPABASE_URL?.trim();
@@ -62,12 +75,24 @@ export function createServerStore(): Store {
   return globalForUniFlow.__uniflowMemoryStore;
 }
 
+export function createServerAiReader(): AiReader {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey) {
+    return new UnconfiguredAiReader();
+  }
+  const model = process.env.GEMINI_MODEL?.trim() || DEFAULT_GEMINI_MODEL;
+  return new GeminiAiReader({ apiKey, model });
+}
+
 export function getServerCore(): UniFlowCore {
-  return createUniFlowCore({
-    noticeSource: new UnconfiguredNoticeSource(),
-    aiReader: new UnconfiguredAiReader(),
-    store: createServerStore(),
-    pushSender: new UnconfiguredPushSender(),
-    clock: new SystemClock(),
-  });
+  return createUniFlowCore(
+    {
+      noticeSource: new UnconfiguredNoticeSource(),
+      aiReader: createServerAiReader(),
+      store: createServerStore(),
+      pushSender: new UnconfiguredPushSender(),
+      clock: new SystemClock(),
+    },
+    { demoAiLimit: getDemoAiLimit() }
+  );
 }

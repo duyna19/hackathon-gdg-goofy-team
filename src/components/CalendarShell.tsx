@@ -2,8 +2,9 @@
 
 import Link from "next/link";
 import { useState } from "react";
-import type { HealthStatus, WeekSummary } from "@/core/types";
+import type { HealthStatus, ScheduleItemView, WeekSummary } from "@/core/types";
 import { AppShell } from "./AppShell";
+import { DraftSidebar } from "./DraftSidebar";
 
 const DAY_LABELS_FULL = [
   "Thứ Hai",
@@ -26,7 +27,8 @@ export interface CalendarShellProps {
   weekDays: string[];
   weekLabel: string;
   weekSummary: WeekSummary;
-  draftCount: number;
+  draftItems: ScheduleItemView[];
+  isDemo: boolean;
   health: HealthStatus;
 }
 
@@ -87,13 +89,15 @@ export function CalendarShell({
   weekDays,
   weekLabel,
   weekSummary,
-  draftCount,
+  draftItems,
+  isDemo,
   health,
 }: CalendarShellProps) {
   const todayIdx = Math.max(0, weekDays.indexOf(vietnamDate));
   const [selectedDayIdx, setSelectedDayIdx] = useState<number>(todayIdx);
   const [mobileDraftOpen, setMobileDraftOpen] = useState(false);
 
+  const draftCount = draftItems.length;
   const selectedDate = weekDays[selectedDayIdx] ?? vietnamDate;
   const nowOffsetPx = getCurrentTimeOffsetPx(vietnamTime);
   const totalInWeek =
@@ -116,7 +120,7 @@ export function CalendarShell({
   );
 
   return (
-    <AppShell title="Lịch" headerRight={headerRight}>
+    <AppShell title="Lịch" isDemo={isDemo} headerRight={headerRight}>
       {/* Center Calendar Canvas */}
       <main className="flex min-h-0 min-w-0 flex-1 flex-col bg-(--giay)">
         {/* Sub-header */}
@@ -339,84 +343,13 @@ export function CalendarShell({
       </main>
 
       {/* Right Sidebar — Lịch nháp (Cream #F5F2E9) */}
-      <aside
-        aria-label="Lịch nháp"
-        className={`${
-          mobileDraftOpen
-            ? "fixed inset-0 z-40 flex md:left-auto md:w-[23rem] md:shadow-xl"
-            : "hidden"
-        } flex-col overflow-y-auto border-l border-(--ke) bg-(--ban) px-4 py-4 xl:static xl:flex xl:w-[22.5rem] xl:shrink-0 xl:shadow-none`}
-      >
-        <div className="mb-4 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <h2 className="text-base font-bold text-(--chu)">Lịch nháp</h2>
-            <span className="rounded-full bg-(--muc-nhat) px-2 py-0.5 text-xs font-semibold text-(--muc)">
-              {draftCount}
-            </span>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => setMobileDraftOpen(false)}
-            className="rounded-full border border-(--ke) bg-(--giay) px-3 py-1 text-xs font-medium text-(--chu) xl:hidden"
-          >
-            ← Về lịch
-          </button>
-        </div>
-
-        {/* Dashed Be draft card preview / empty state */}
-        <div className="rounded-lg border-[1.5px] border-dashed border-(--vien-nhap) bg-(--nhap)/35 p-4">
-          <p className="text-sm font-semibold text-(--chu)">
-            Chưa có mục lịch chờ duyệt
-          </p>
-          <p className="mt-1.5 text-xs leading-relaxed text-(--chi)">
-            Mọi sự kiện và deadline trích xuất từ thông báo sẽ xuất hiện ở đây
-            kèm trích dẫn nguyên văn để bạn duyệt trước khi vào lịch chính thức.
-          </p>
-          <div className="mt-4 flex flex-wrap gap-2">
-            <Link
-              href="/dan-nhanh"
-              className="inline-flex items-center justify-center rounded-full bg-(--muc) px-3.5 py-1.5 text-xs font-semibold text-white"
-            >
-              Mở Dán nhanh
-            </Link>
-            <Link
-              href="/nguon"
-              className="inline-flex items-center justify-center rounded-full border border-(--muc) bg-(--giay) px-3.5 py-1.5 text-xs font-semibold text-(--muc)"
-            >
-              Xem Nguồn
-            </Link>
-          </div>
-        </div>
-
-        {/* Server-side storage readout for mobile/sidebar visibility */}
-        <div className="mt-4 rounded-lg border border-(--ke) bg-(--giay) p-3.5 text-xs text-(--chi)">
-          <div className="flex items-center justify-between gap-2">
-            <span className="font-semibold text-(--chu)">Kho dữ liệu máy chủ</span>
-            <span
-              className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
-                health.ok
-                  ? "bg-(--muc-nhat) text-(--muc)"
-                  : "bg-(--do-nhat) text-(--do)"
-              }`}
-            >
-              {health.ok ? "Sẵn sàng" : "Lỗi"}
-            </span>
-          </div>
-          <p className="mt-1.5">
-            Chế độ:{" "}
-            <strong className="text-(--chu)">
-              {health.storageMode === "supabase"
-                ? "Supabase (máy chủ)"
-                : "Bộ nhớ tạm cục bộ"}
-            </strong>
-            {health.schemaVersion ? ` · Schema ${health.schemaVersion}` : ""}
-          </p>
-          {health.error ? (
-            <p className="mt-1 text-(--do)">{health.error}</p>
-          ) : null}
-        </div>
-      </aside>
+      <DraftSidebar
+        draftItems={draftItems}
+        mobileOpen={mobileDraftOpen}
+        onCloseMobile={() => setMobileDraftOpen(false)}
+        emptyActionHref="/dan-nhanh"
+        emptyActionLabel="Mở Dán nhanh"
+      />
     </AppShell>
   );
 }

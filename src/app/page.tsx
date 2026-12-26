@@ -1,5 +1,7 @@
 import { getServerCore } from "@/adapters/runtime";
+import { getServerSession } from "@/adapters/session";
 import { CalendarShell } from "@/components/CalendarShell";
+import { LandingView } from "@/components/LandingView";
 import {
   formatVietnamWeekLabel,
   getVietnamTimeString,
@@ -9,10 +11,15 @@ import {
 export const dynamic = "force-dynamic";
 
 export default async function HomePage() {
+  const session = await getServerSession();
+  if (!session) {
+    return <LandingView />;
+  }
+
   const core = getServerCore();
   const [health, scheduleView] = await Promise.all([
     core.checkHealth(),
-    core.getScheduleView("preview"),
+    core.getScheduleView(session.userId),
   ]);
 
   const now = new Date(scheduleView.serverNowIso);
@@ -25,7 +32,8 @@ export default async function HomePage() {
       weekDays={days}
       weekLabel={formatVietnamWeekLabel(weekStart, weekEnd)}
       weekSummary={scheduleView.weekSummary}
-      draftCount={scheduleView.draftItems.length}
+      draftItems={scheduleView.draftItems}
+      isDemo={session.isDemo}
       health={health}
     />
   );
