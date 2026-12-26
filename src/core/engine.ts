@@ -1,5 +1,6 @@
 import type { CoreDependencies } from "./ports";
 import {
+  applyScheduleItemEdit,
   buildItemFromExtraction,
   filterAndNormalizeExtractedItems,
   makeNoticeKey,
@@ -15,9 +16,11 @@ import {
 } from "./time";
 import type {
   CoreConfig,
+  EditScheduleItemPatch,
   ExistingItemSummary,
   FilteredNoticeRecord,
   HealthStatus,
+  ItemActionResult,
   PublicConnectionSummary,
   PushPayload,
   QuickPasteInput,
@@ -45,6 +48,14 @@ export interface UniFlowCore {
     userId: string,
     input: QuickPasteInput
   ): Promise<QuickPasteResult>;
+  approveItem(userId: string, itemId: string): Promise<ItemActionResult>;
+  editItem(
+    userId: string,
+    itemId: string,
+    patch: EditScheduleItemPatch
+  ): Promise<ItemActionResult>;
+  dismissItem(userId: string, itemId: string): Promise<ItemActionResult>;
+  restoreItem(userId: string, itemId: string): Promise<ItemActionResult>;
   syncConnection(
     userId: string,
     source: SourcePlatform
@@ -352,6 +363,159 @@ export function createUniFlowCore(
       };
     },
 
+    async approveItem(
+      userId: string,
+      itemId: string
+    ): Promise<ItemActionResult> {
+      const item = await deps.store.getItem(userId, itemId);
+      if (!item) {
+        return {
+          ok: false,
+          code: "not_found",
+          error: "Không tìm thấy mục lịch.",
+        };
+      }
+
+      if (item.status !== "pending_review") {
+        return {
+          ok: false,
+          code: "invalid_state",
+          error:
+            item.status === "approved"
+              ? "Mục lịch này đã được duyệt vào Lịch chính thức."
+              : "Cần khôi phục mục lịch từ danh sách Đã bỏ qua trước khi duyệt.",
+        };
+      }
+
+      const currentView = toScheduleItemView(item);
+      if (!currentView.canApprove) {
+        return {
+          ok: false,
+          code: "not_approvable",
+          error:
+            currentView.missingReason ??
+            "Còn thiếu thông tin bắt buộc trước khi duyệt.",
+          missingFields: currentView.missingFields,
+        };
+      }
+
+      const nowIso = deps.clock.now().toISOString();
+      const approved: ScheduleItem = {
+        ...item,
+        status: "approved",
+        isNew: false,
+        updatedAt: nowIso,
+      };
+
+      await deps.store.saveItems(userId, [approved]);
+      return {
+        ok: true,
+        item: toScheduleItemView(approved),
+      };
+    },
+
+    async editItem(
+      userId: string,
+      itemId: string,
+      patch: EditScheduleItemPatch
+    ): Promise<ItemActionResult> {
+      const item = await deps.store.getItem(userId, itemId);
+      if (!item) {
+        return {
+          ok: false,
+          code: "not_found",
+          error: "Không tìm thấy mục lịch.",
+        };
+      }
+
+      const nowIso = deps.clock.now().toISOString();
+      const applied = applyScheduleItemEdit(item, patch, nowIso);
+      if (!applied.ok) {
+        return {
+          ok: false,
+          code: "validation_error",
+          error: applied.error,
+        };
+      }
+
+      await deps.store.saveItems(userId, [applied.item]);
+      return {
+        ok: true,
+        item: toScheduleItemView(applied.item),
+      };
+    },
+
+    async dismissItem(
+      userId: string,
+      itemId: string
+    ): Promise<ItemActionResult> {
+      const item = await deps.store.getItem(userId, itemId);
+      if (!item) {
+        return {
+          ok: false,
+          code: "not_found",
+          error: "Không tìm thấy mục lịch.",
+        };
+      }
+
+      if (item.status !== "pending_review") {
+        return {
+          ok: false,
+          code: "invalid_state",
+          error: "Chỉ có thể bỏ qua mục lịch đang chờ duyệt trong Lịch nháp.",
+        };
+      }
+
+      const nowIso = deps.clock.now().toISOString();
+      const ignored: ScheduleItem = {
+        ...item,
+        status: "ignored",
+        isNew: false,
+        updatedAt: nowIso,
+      };
+
+      await deps.store.saveItems(userId, [ignored]);
+      return {
+        ok: true,
+        item: toScheduleItemView(ignored),
+      };
+    },
+
+    async restoreItem(
+      userId: string,
+      itemId: string
+    ): Promise<ItemActionResult> {
+      const item = await deps.store.getItem(userId, itemId);
+      if (!item) {
+        return {
+          ok: false,
+          code: "not_found",
+          error: "Không tìm thấy mục lịch.",
+        };
+      }
+
+      if (item.status !== "ignored") {
+        return {
+          ok: false,
+          code: "invalid_state",
+          error: "Chỉ có thể khôi phục mục nằm trong danh sách Đã bỏ qua.",
+        };
+      }
+
+      const nowIso = deps.clock.now().toISOString();
+      const restored: ScheduleItem = {
+        ...item,
+        status: "pending_review",
+        updatedAt: nowIso,
+      };
+
+      await deps.store.saveItems(userId, [restored]);
+      return {
+        ok: true,
+        item: toScheduleItemView(restored),
+      };
+    },
+
     async listFilteredNotices(userId: string): Promise<FilteredNoticeRecord[]> {
       return deps.store.listFilteredNotices(userId);
     },
@@ -370,8 +534,12 @@ export function createUniFlowCore(
           (i) => i.status === "pending_review" || Boolean(i.pendingUpdate)
         )
       );
-      const officialItems = views.filter((i) => i.status === "approved");
-      const ignoredItems = views.filter((i) => i.status === "ignored");
+      const officialItems = sortDraftByUrgency(
+        views.filter((i) => i.status === "approved")
+      );
+      const ignoredItems = views
+        .filter((i) => i.status === "ignored")
+        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 
       const publicConnections: PublicConnectionSummary[] = connections.map(
         (c) => ({
