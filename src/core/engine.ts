@@ -2,6 +2,7 @@ import type { CoreDependencies } from "./ports";
 import {
   applyScheduleItemEdit,
   buildItemFromExtraction,
+  computeConflicts,
   computeNoticeContentHash,
   computeWeekSummaryForRange,
   filterAndNormalizeExtractedItems,
@@ -533,11 +534,18 @@ export function createUniFlowCore(
         outcome: onlyDuplicates ? "duplicate" : "extracted",
       });
 
+      const conflictsById = computeConflicts(
+        Array.from(batchState.itemsById.values())
+      );
       const createdViews = sortDraftByUrgency(
-        createdItems.map((item) => toScheduleItemView(item, now))
+        createdItems.map((item) =>
+          toScheduleItemView(item, now, conflictsById.get(item.id))
+        )
       );
       const mergedViews = sortDraftByUrgency(
-        mergedItems.map((item) => toScheduleItemView(item, now))
+        mergedItems.map((item) =>
+          toScheduleItemView(item, now, conflictsById.get(item.id))
+        )
       );
       const pastSuffix =
         filteredPastCount > 0
@@ -615,9 +623,11 @@ export function createUniFlowCore(
       };
 
       await deps.store.saveItems(userId, [approved]);
+      const allItems = await deps.store.listItems(userId);
+      const conflictsById = computeConflicts(allItems);
       return {
         ok: true,
-        item: toScheduleItemView(approved, now),
+        item: toScheduleItemView(approved, now, conflictsById.get(approved.id)),
       };
     },
 
@@ -647,9 +657,15 @@ export function createUniFlowCore(
       }
 
       await deps.store.saveItems(userId, [applied.item]);
+      const allItems = await deps.store.listItems(userId);
+      const conflictsById = computeConflicts(allItems);
       return {
         ok: true,
-        item: toScheduleItemView(applied.item, now),
+        item: toScheduleItemView(
+          applied.item,
+          now,
+          conflictsById.get(applied.item.id)
+        ),
       };
     },
 
@@ -758,9 +774,11 @@ export function createUniFlowCore(
       };
 
       await deps.store.saveItems(userId, [restored]);
+      const allItems = await deps.store.listItems(userId);
+      const conflictsById = computeConflicts(allItems);
       return {
         ok: true,
-        item: toScheduleItemView(restored, now),
+        item: toScheduleItemView(restored, now, conflictsById.get(restored.id)),
       };
     },
 
@@ -802,10 +820,20 @@ export function createUniFlowCore(
         await deps.store.addSplitBlock(block);
       }
 
+      const allItems = await deps.store.listItems(userId);
+      const conflictsById = computeConflicts(allItems);
       return {
         ok: true,
-        originalItem: toScheduleItemView(splitResult.originalItem, now),
-        newItem: toScheduleItemView(splitResult.newItem, now),
+        originalItem: toScheduleItemView(
+          splitResult.originalItem,
+          now,
+          conflictsById.get(splitResult.originalItem.id)
+        ),
+        newItem: toScheduleItemView(
+          splitResult.newItem,
+          now,
+          conflictsById.get(splitResult.newItem.id)
+        ),
       };
     },
 
@@ -824,7 +852,10 @@ export function createUniFlowCore(
         deps.store.getConnections(userId),
       ]);
 
-      const views = items.map((item) => toScheduleItemView(item, now));
+      const conflictsById = computeConflicts(items);
+      const views = items.map((item) =>
+        toScheduleItemView(item, now, conflictsById.get(item.id))
+      );
       const draftItems = sortDraftByUrgency(
         views.filter(
           (i) => i.status === "pending_review" || Boolean(i.pendingUpdate)
