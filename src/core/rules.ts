@@ -12,6 +12,7 @@ import type {
   ScheduleItemView,
   ScheduleKind,
   SourcePlatform,
+  WeekSummary,
 } from "./types";
 
 const DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -579,7 +580,10 @@ export function buildMissingReason(
   return "Cần điền giờ bắt đầu trước khi duyệt.";
 }
 
-export function toScheduleItemView(item: ScheduleItem): ScheduleItemView {
+export function toScheduleItemView(
+  item: ScheduleItem,
+  now: Date = new Date()
+): ScheduleItemView {
   const effectiveDate = item.pendingUpdate?.date ?? item.date;
   const effectiveStart = item.pendingUpdate?.startTime ?? item.startTime;
   const effectiveEnd = item.pendingUpdate?.endTime ?? item.endTime;
@@ -609,12 +613,23 @@ export function toScheduleItemView(item: ScheduleItem): ScheduleItemView {
     endTime: effectiveEnd,
   });
 
+  const isPast = isSchedulePast(
+    {
+      kind: item.kind,
+      date: effectiveDate,
+      startTime: effectiveStart,
+      endTime: effectiveEnd,
+    },
+    now
+  );
+
   return {
     ...item,
     canApprove,
     missingFields,
     missingReason,
     displayTime,
+    isPast,
     needsReview,
     userEditedFields: extractUserEditedFields(item),
     conflicts: [],
@@ -659,4 +674,56 @@ export function sortDraftByUrgency<T extends ScheduleItem>(items: T[]): T[] {
     if (titleCmp !== 0) return titleCmp;
     return a.id.localeCompare(b.id);
   });
+}
+
+export function computeWeekSummaryForRange(
+  items: Pick<
+    ScheduleItem,
+    "kind" | "status" | "date" | "startTime" | "endTime" | "isCancelled" | "pendingUpdate"
+  >[],
+  weekStart: string,
+  weekEnd: string,
+  now: Date
+): WeekSummary {
+  let pastCount = 0;
+  let officialCount = 0;
+  let pendingCount = 0;
+  let cancelledCount = 0;
+
+  for (const item of items) {
+    if (item.status === "ignored") continue;
+
+    if (item.status === "pending_review") {
+      if (item.date && item.date >= weekStart && item.date <= weekEnd) {
+        pendingCount += 1;
+      }
+      continue;
+    }
+
+    if (item.date && item.date >= weekStart && item.date <= weekEnd) {
+      if (item.isCancelled) {
+        cancelledCount += 1;
+      } else if (isSchedulePast(item, now)) {
+        pastCount += 1;
+      } else {
+        officialCount += 1;
+      }
+    }
+
+    if (item.pendingUpdate) {
+      const updateDate = item.pendingUpdate.date ?? item.date;
+      if (updateDate && updateDate >= weekStart && updateDate <= weekEnd) {
+        pendingCount += 1;
+      }
+    }
+  }
+
+  return {
+    weekStart,
+    weekEnd,
+    pastCount,
+    officialCount,
+    pendingCount,
+    cancelledCount,
+  };
 }

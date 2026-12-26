@@ -2,7 +2,9 @@ import type { CoreDependencies } from "./ports";
 import {
   applyScheduleItemEdit,
   buildItemFromExtraction,
+  computeWeekSummaryForRange,
   filterAndNormalizeExtractedItems,
+  isValidCalendarDate,
   makeNoticeKey,
   sortDraftByUrgency,
   toScheduleItemView,
@@ -12,7 +14,7 @@ import {
   formatVietnamDayMonth,
   getVietnamDateString,
   getVietnamWeekRange,
-  isSchedulePast,
+  getVietnamWeekRangeFromDateString,
 } from "./time";
 import type {
   CoreConfig,
@@ -42,7 +44,10 @@ const DEFAULT_DEMO_AI_LIMIT = 10;
 export interface UniFlowCore {
   checkHealth(): Promise<HealthStatus>;
   startDemoSession(): Promise<UserRecord>;
-  getScheduleView(userId: string): Promise<ScheduleView>;
+  getScheduleView(
+    userId: string,
+    options?: { weekDate?: string }
+  ): Promise<ScheduleView>;
   listFilteredNotices(userId: string): Promise<FilteredNoticeRecord[]>;
   ingestQuickPaste(
     userId: string,
@@ -55,6 +60,7 @@ export interface UniFlowCore {
     patch: EditScheduleItemPatch
   ): Promise<ItemActionResult>;
   dismissItem(userId: string, itemId: string): Promise<ItemActionResult>;
+  removeOfficialItem(userId: string, itemId: string): Promise<ItemActionResult>;
   restoreItem(userId: string, itemId: string): Promise<ItemActionResult>;
   syncConnection(
     userId: string,
@@ -62,50 +68,16 @@ export interface UniFlowCore {
   ): Promise<SyncConnectionResult>;
 }
 
-function computeWeekSummary(items: ScheduleItem[], now: Date): WeekSummary {
-  const { weekStart, weekEnd } = getVietnamWeekRange(now);
-  let pastCount = 0;
-  let officialCount = 0;
-  let pendingCount = 0;
-  let cancelledCount = 0;
-
-  for (const item of items) {
-    if (item.status === "ignored") continue;
-    const effectiveDate = item.pendingUpdate?.date ?? item.date;
-    if (
-      !effectiveDate ||
-      effectiveDate < weekStart ||
-      effectiveDate > weekEnd
-    ) {
-      continue;
-    }
-
-    if (item.status === "pending_review") {
-      pendingCount += 1;
-      continue;
-    }
-
-    if (item.isCancelled) {
-      cancelledCount += 1;
-    } else if (isSchedulePast(item, now)) {
-      pastCount += 1;
-    } else {
-      officialCount += 1;
-    }
-
-    if (item.pendingUpdate) {
-      pendingCount += 1;
-    }
-  }
-
-  return {
-    weekStart,
-    weekEnd,
-    pastCount,
-    officialCount,
-    pendingCount,
-    cancelledCount,
-  };
+function computeWeekSummary(
+  items: ScheduleItem[],
+  now: Date,
+  weekDate?: string
+): WeekSummary {
+  const { weekStart, weekEnd } =
+    weekDate && isValidCalendarDate(weekDate)
+      ? getVietnamWeekRangeFromDateString(weekDate)
+      : getVietnamWeekRange(now);
+  return computeWeekSummaryForRange(items, weekStart, weekEnd, now);
 }
 
 function buildPushPayload(items: ScheduleItem[]): PushPayload {
@@ -349,7 +321,9 @@ export function createUniFlowCore(
         outcome: "extracted",
       });
 
-      const views = sortDraftByUrgency(createdItems.map(toScheduleItemView));
+      const views = sortDraftByUrgency(
+        createdItems.map((item) => toScheduleItemView(item, now))
+      );
       const pastSuffix =
         filteredPastCount > 0
           ? ` (đã bỏ qua ${filteredPastCount} việc đã qua)`
@@ -387,7 +361,8 @@ export function createUniFlowCore(
         };
       }
 
-      const currentView = toScheduleItemView(item);
+      const now = deps.clock.now();
+      const currentView = toScheduleItemView(item, now);
       if (!currentView.canApprove) {
         return {
           ok: false,
@@ -399,7 +374,7 @@ export function createUniFlowCore(
         };
       }
 
-      const nowIso = deps.clock.now().toISOString();
+      const nowIso = now.toISOString();
       const approved: ScheduleItem = {
         ...item,
         status: "approved",
@@ -410,7 +385,7 @@ export function createUniFlowCore(
       await deps.store.saveItems(userId, [approved]);
       return {
         ok: true,
-        item: toScheduleItemView(approved),
+        item: toScheduleItemView(approved, now),
       };
     },
 
@@ -428,7 +403,8 @@ export function createUniFlowCore(
         };
       }
 
-      const nowIso = deps.clock.now().toISOString();
+      const now = deps.clock.now();
+      const nowIso = now.toISOString();
       const applied = applyScheduleItemEdit(item, patch, nowIso);
       if (!applied.ok) {
         return {
@@ -441,7 +417,7 @@ export function createUniFlowCore(
       await deps.store.saveItems(userId, [applied.item]);
       return {
         ok: true,
-        item: toScheduleItemView(applied.item),
+        item: toScheduleItemView(applied.item, now),
       };
     },
 
@@ -466,7 +442,8 @@ export function createUniFlowCore(
         };
       }
 
-      const nowIso = deps.clock.now().toISOString();
+      const now = deps.clock.now();
+      const nowIso = now.toISOString();
       const ignored: ScheduleItem = {
         ...item,
         status: "ignored",
@@ -477,7 +454,45 @@ export function createUniFlowCore(
       await deps.store.saveItems(userId, [ignored]);
       return {
         ok: true,
-        item: toScheduleItemView(ignored),
+        item: toScheduleItemView(ignored, now),
+      };
+    },
+
+    async removeOfficialItem(
+      userId: string,
+      itemId: string
+    ): Promise<ItemActionResult> {
+      const item = await deps.store.getItem(userId, itemId);
+      if (!item) {
+        return {
+          ok: false,
+          code: "not_found",
+          error: "Không tìm thấy mục lịch.",
+        };
+      }
+
+      if (item.status !== "approved") {
+        return {
+          ok: false,
+          code: "invalid_state",
+          error: "Chỉ có thể gỡ mục lịch đã duyệt khỏi Lịch chính thức.",
+        };
+      }
+
+      const now = deps.clock.now();
+      const nowIso = now.toISOString();
+      const removed: ScheduleItem = {
+        ...item,
+        status: "ignored",
+        isNew: false,
+        pendingUpdate: undefined,
+        updatedAt: nowIso,
+      };
+
+      await deps.store.saveItems(userId, [removed]);
+      return {
+        ok: true,
+        item: toScheduleItemView(removed, now),
       };
     },
 
@@ -502,7 +517,8 @@ export function createUniFlowCore(
         };
       }
 
-      const nowIso = deps.clock.now().toISOString();
+      const now = deps.clock.now();
+      const nowIso = now.toISOString();
       const restored: ScheduleItem = {
         ...item,
         status: "pending_review",
@@ -512,7 +528,7 @@ export function createUniFlowCore(
       await deps.store.saveItems(userId, [restored]);
       return {
         ok: true,
-        item: toScheduleItemView(restored),
+        item: toScheduleItemView(restored, now),
       };
     },
 
@@ -520,7 +536,10 @@ export function createUniFlowCore(
       return deps.store.listFilteredNotices(userId);
     },
 
-    async getScheduleView(userId: string): Promise<ScheduleView> {
+    async getScheduleView(
+      userId: string,
+      options?: { weekDate?: string }
+    ): Promise<ScheduleView> {
       const now = deps.clock.now();
       const [items, filtered, connections] = await Promise.all([
         deps.store.listItems(userId),
@@ -528,7 +547,7 @@ export function createUniFlowCore(
         deps.store.getConnections(userId),
       ]);
 
-      const views = items.map(toScheduleItemView);
+      const views = items.map((item) => toScheduleItemView(item, now));
       const draftItems = sortDraftByUrgency(
         views.filter(
           (i) => i.status === "pending_review" || Boolean(i.pendingUpdate)
@@ -561,7 +580,7 @@ export function createUniFlowCore(
         ignoredItems,
         filteredCount: filtered.length,
         connections: publicConnections,
-        weekSummary: computeWeekSummary(items, now),
+        weekSummary: computeWeekSummary(items, now, options?.weekDate),
       };
     },
 

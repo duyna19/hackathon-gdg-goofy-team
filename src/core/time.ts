@@ -10,6 +10,16 @@ const VIETNAM_WEEKDAYS = [
   "Thứ Bảy",
 ] as const;
 
+const VIETNAM_SHORT_WEEKDAYS = [
+  "CN",
+  "T2",
+  "T3",
+  "T4",
+  "T5",
+  "T6",
+  "T7",
+] as const;
+
 function toVietnamShiftedDate(date: Date): Date {
   return new Date(date.getTime() + VIETNAM_OFFSET_MS);
 }
@@ -78,6 +88,81 @@ export function getVietnamWeekRange(date: Date): {
     weekEnd: days[6],
     days,
   };
+}
+
+function parseDateParts(dateStr: string): [number, number, number] | null {
+  const parts = dateStr.split("-").map(Number);
+  if (parts.length !== 3) return null;
+  const [y, m, d] = parts;
+  if (!y || !m || !d) return null;
+  return [y, m, d];
+}
+
+/** Shifts a YYYY-MM-DD calendar date by `deltaDays` days. */
+export function shiftVietnamDateString(
+  dateStr: string,
+  deltaDays: number
+): string {
+  const parts = parseDateParts(dateStr);
+  if (!parts) return dateStr;
+  const [y, m, d] = parts;
+  const utc = new Date(Date.UTC(y, m - 1, d + deltaDays));
+  return `${utc.getUTCFullYear()}-${pad2(utc.getUTCMonth() + 1)}-${pad2(utc.getUTCDate())}`;
+}
+
+/** Returns Monday–Sunday YYYY-MM-DD bounds containing a YYYY-MM-DD date string. */
+export function getVietnamWeekRangeFromDateString(dateStr: string): {
+  weekStart: string;
+  weekEnd: string;
+  days: string[];
+} {
+  const parts = parseDateParts(dateStr);
+  if (!parts) {
+    return getVietnamWeekRange(new Date());
+  }
+  const [y, m, d] = parts;
+  const anchorUtc = new Date(Date.UTC(y, m - 1, d));
+  const dayOfWeek = anchorUtc.getUTCDay(); // 0 = Sun, 1 = Mon, ..., 6 = Sat
+  const diffToMonday = dayOfWeek === 0 ? -6 : 1 - dayOfWeek;
+  const mondayUtc = Date.UTC(y, m - 1, d + diffToMonday);
+
+  const days: string[] = [];
+  for (let i = 0; i < 7; i += 1) {
+    const cur = new Date(mondayUtc + i * 24 * 60 * 60 * 1000);
+    days.push(
+      `${cur.getUTCFullYear()}-${pad2(cur.getUTCMonth() + 1)}-${pad2(cur.getUTCDate())}`
+    );
+  }
+  return {
+    weekStart: days[0],
+    weekEnd: days[6],
+    days,
+  };
+}
+
+/** Returns Vietnamese full weekday name for a YYYY-MM-DD date string. */
+export function getVietnamWeekdayNameFromDateString(dateStr: string): string {
+  const parts = parseDateParts(dateStr);
+  if (!parts) return "Thứ Hai";
+  const [y, m, d] = parts;
+  const dayIdx = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+  return VIETNAM_WEEKDAYS[dayIdx] ?? "Thứ Hai";
+}
+
+/** Returns Vietnamese short weekday label ("T2".."CN") for a YYYY-MM-DD date string. */
+export function getVietnamShortWeekdayFromDateString(dateStr: string): string {
+  const parts = parseDateParts(dateStr);
+  if (!parts) return "T2";
+  const [y, m, d] = parts;
+  const dayIdx = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+  return VIETNAM_SHORT_WEEKDAYS[dayIdx] ?? "T2";
+}
+
+/** Parses HH:mm to minutes since midnight (0..1439). */
+export function parseTimeToMinutes(timeStr: string): number {
+  const [h, m] = timeStr.split(":").map(Number);
+  if (Number.isNaN(h) || Number.isNaN(m)) return 0;
+  return h * 60 + m;
 }
 
 /** Format YYYY-MM-DD as D/M or D/M/YYYY. */
