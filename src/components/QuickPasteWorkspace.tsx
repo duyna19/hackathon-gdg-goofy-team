@@ -13,6 +13,7 @@ import { DraftSidebar } from "./DraftSidebar";
 
 export interface QuickPasteWorkspaceProps {
   initialDraftItems: ScheduleItemView[];
+  initialIgnoredItems: ScheduleItemView[];
   initialVietnamDateTimeLocal: string;
   isDemo: boolean;
   demoAiLimit: number;
@@ -40,6 +41,7 @@ function toVietnamIsoString(dateTimeLocal: string): string | undefined {
 
 export function QuickPasteWorkspace({
   initialDraftItems,
+  initialIgnoredItems,
   initialVietnamDateTimeLocal,
   isDemo,
   demoAiLimit,
@@ -52,6 +54,8 @@ export function QuickPasteWorkspace({
 
   const [draftItems, setDraftItems] =
     useState<ScheduleItemView[]>(initialDraftItems);
+  const [ignoredItems, setIgnoredItems] =
+    useState<ScheduleItemView[]>(initialIgnoredItems);
   const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
   const [mobileDraftOpen, setMobileDraftOpen] = useState(false);
 
@@ -108,6 +112,7 @@ export function QuickPasteWorkspace({
 
       if (data?.scheduleView) {
         setDraftItems(data.scheduleView.draftItems);
+        setIgnoredItems(data.scheduleView.ignoredItems);
       }
       if (data?.session) {
         setRemainingCalls(data.session.remainingDemoAiCalls);
@@ -350,8 +355,13 @@ export function QuickPasteWorkspace({
 
       <DraftSidebar
         draftItems={draftItems}
+        ignoredItems={ignoredItems}
         selectedItemId={selectedItemId}
         onSelectItem={setSelectedItemId}
+        onScheduleUpdated={(nextView) => {
+          setDraftItems(nextView.draftItems);
+          setIgnoredItems(nextView.ignoredItems);
+        }}
         mobileOpen={mobileDraftOpen}
         onCloseMobile={() => setMobileDraftOpen(false)}
         emptyActionHref=""

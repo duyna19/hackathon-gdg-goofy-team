@@ -25,10 +25,51 @@ export type TrackableField =
   | "location"
   | "isCancelled";
 
+export type EditableScheduleField =
+  | "title"
+  | "course"
+  | "kind"
+  | "date"
+  | "startTime"
+  | "endTime"
+  | "location"
+  | "priority";
+
+export type FieldTimestampKey = TrackableField | EditableScheduleField;
+
 export interface FieldTimestamp {
   at: string; // ISO-8601 UTC timestamp
   by: "notice" | "user";
 }
+
+export interface EditScheduleItemPatch {
+  title?: string;
+  course?: string | null;
+  kind?: ScheduleKind;
+  date?: string | null;
+  startTime?: string | null;
+  endTime?: string | null;
+  location?: string | null;
+  priority?: PriorityLevel;
+}
+
+export type ItemActionErrorCode =
+  | "not_found"
+  | "invalid_state"
+  | "not_approvable"
+  | "validation_error";
+
+export type ItemActionResult =
+  | {
+      ok: true;
+      item: ScheduleItemView;
+    }
+  | {
+      ok: false;
+      code: ItemActionErrorCode;
+      error: string;
+      missingFields?: Array<"date" | "startTime">;
+    };
 
 export interface ExtractedSnapshot {
   kind: ScheduleKind;
@@ -92,7 +133,8 @@ export interface ScheduleItem {
   draftChangeNote?: string;
   reviewReasons: ReviewReason[];
   citations: Citation[];
-  fieldTimestamps: Partial<Record<TrackableField, FieldTimestamp>>;
+  fieldTimestamps: Partial<Record<FieldTimestampKey, FieldTimestamp>>;
+  userEditedFields?: EditableScheduleField[];
   pendingUpdate?: PendingUpdate;
   dismissedUpdates: DismissedUpdateSignature[];
   createdAt: string;
@@ -227,7 +269,10 @@ export interface ConflictRef {
 export interface ScheduleItemView extends ScheduleItem {
   canApprove: boolean;
   missingFields: Array<"date" | "startTime">;
+  missingReason?: string;
+  displayTime: string;
   needsReview: boolean;
+  userEditedFields: EditableScheduleField[];
   conflicts: ConflictRef[];
 }
 

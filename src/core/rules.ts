@@ -1,13 +1,16 @@
 import { z } from "zod";
-import { isSchedulePast } from "./time";
+import { formatVietnamDayMonth, isSchedulePast } from "./time";
 import type {
   AiBatchOutput,
   AiExtractedItem,
   Citation,
+  EditableScheduleField,
+  EditScheduleItemPatch,
   RawNotice,
   ReviewReason,
   ScheduleItem,
   ScheduleItemView,
+  ScheduleKind,
   SourcePlatform,
 } from "./types";
 
@@ -325,9 +328,261 @@ export function buildItemFromExtraction(
   };
 }
 
+const EDITABLE_FIELD_ORDER: readonly EditableScheduleField[] = [
+  "title",
+  "course",
+  "kind",
+  "date",
+  "startTime",
+  "endTime",
+  "location",
+  "priority",
+];
+
+const NON_FIELD_REVIEW_REASONS = new Set<ReviewReason>([
+  "quote_unverified",
+  "recurring_next_only",
+]);
+
+function recomputeReviewReasons(item: ScheduleItem): ReviewReason[] {
+  const preserved = item.reviewReasons.filter((r) =>
+    NON_FIELD_REVIEW_REASONS.has(r)
+  );
+  const reasons: ReviewReason[] = [];
+
+  if (!item.date) reasons.push("missing_date");
+  if (item.kind === "event") {
+    if (!item.startTime) reasons.push("missing_start_time");
+    if (!item.endTime) reasons.push("missing_end_time");
+    if (!item.location) reasons.push("missing_location");
+  }
+
+  for (const r of preserved) {
+    if (!reasons.includes(r)) {
+      reasons.push(r);
+    }
+  }
+  if (item.isRecurring && !reasons.includes("recurring_next_only")) {
+    reasons.push("recurring_next_only");
+  }
+
+  return reasons;
+}
+
+function normalizeOptionalPatchText(
+  value: string | null | undefined,
+  fallback: string | undefined
+): string | undefined {
+  if (value === undefined) return fallback;
+  if (value === null) return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+export function applyScheduleItemEdit(
+  item: ScheduleItem,
+  patch: EditScheduleItemPatch,
+  nowIso: string
+): { ok: true; item: ScheduleItem } | { ok: false; error: string } {
+  let nextTitle = item.title;
+  if (patch.title !== undefined) {
+    if (typeof patch.title !== "string" || patch.title.trim().length === 0) {
+      return { ok: false, error: "Tiêu đề mục lịch không được để trống." };
+    }
+    nextTitle = patch.title.trim();
+  }
+
+  let nextKind = item.kind;
+  if (patch.kind !== undefined) {
+    if (patch.kind !== "event" && patch.kind !== "deadline") {
+      return { ok: false, error: "Loại mục lịch không hợp lệ." };
+    }
+    nextKind = patch.kind;
+  }
+
+  let nextPriority = item.priority;
+  if (patch.priority !== undefined) {
+    if (
+      patch.priority !== "high" &&
+      patch.priority !== "medium" &&
+      patch.priority !== "low"
+    ) {
+      return { ok: false, error: "Mức ưu tiên không hợp lệ." };
+    }
+    nextPriority = patch.priority;
+  }
+
+  const nextCourse = normalizeOptionalPatchText(patch.course, item.course);
+  const nextLocation = normalizeOptionalPatchText(
+    patch.location,
+    item.location
+  );
+
+  const nextDate = normalizeOptionalPatchText(patch.date, item.date);
+  if (nextDate !== undefined && !isValidCalendarDate(nextDate)) {
+    return {
+      ok: false,
+      error: "Ngày không hợp lệ theo lịch dương (định dạng YYYY-MM-DD).",
+    };
+  }
+
+  const nextStartTime = normalizeOptionalPatchText(
+    patch.startTime,
+    item.startTime
+  );
+  if (nextStartTime !== undefined && !isValidTimeHHmm(nextStartTime)) {
+    return {
+      ok: false,
+      error: "Giờ bắt đầu không hợp lệ (định dạng HH:mm).",
+    };
+  }
+
+  let nextEndTime = normalizeOptionalPatchText(patch.endTime, item.endTime);
+  if (nextEndTime !== undefined && !isValidTimeHHmm(nextEndTime)) {
+    return {
+      ok: false,
+      error: "Giờ kết thúc không hợp lệ (định dạng HH:mm).",
+    };
+  }
+
+  if (nextKind === "deadline") {
+    nextEndTime = undefined;
+  } else {
+    if (nextEndTime && !nextStartTime) {
+      return {
+        ok: false,
+        error: "Cần điền giờ bắt đầu trước khi đặt giờ kết thúc.",
+      };
+    }
+    if (nextStartTime && nextEndTime && nextEndTime <= nextStartTime) {
+      return {
+        ok: false,
+        error: "Giờ kết thúc phải sau giờ bắt đầu.",
+      };
+    }
+  }
+
+  if (item.status === "approved") {
+    if (!nextDate) {
+      return {
+        ok: false,
+        error: "Mục đã duyệt vào Lịch chính thức không thể bỏ trống ngày.",
+      };
+    }
+    if (nextKind === "event" && !nextStartTime) {
+      return {
+        ok: false,
+        error: "Sự kiện đã duyệt không thể bỏ trống giờ bắt đầu.",
+      };
+    }
+  }
+
+  const nextFieldTimestamps = { ...item.fieldTimestamps };
+  const editedSet = new Set<EditableScheduleField>(
+    extractUserEditedFields(item)
+  );
+
+  const fieldComparisons: Array<[EditableScheduleField, unknown, unknown]> = [
+    ["title", item.title, nextTitle],
+    ["course", item.course, nextCourse],
+    ["kind", item.kind, nextKind],
+    ["date", item.date, nextDate],
+    ["startTime", item.startTime, nextStartTime],
+    ["endTime", item.endTime, nextEndTime],
+    ["location", item.location, nextLocation],
+    ["priority", item.priority, nextPriority],
+  ];
+
+  for (const [field, oldVal, newVal] of fieldComparisons) {
+    if (oldVal !== newVal) {
+      nextFieldTimestamps[field] = { at: nowIso, by: "user" };
+      editedSet.add(field);
+    }
+  }
+
+  const updated: ScheduleItem = {
+    ...item,
+    title: nextTitle,
+    course: nextCourse,
+    kind: nextKind,
+    date: nextDate,
+    startTime: nextStartTime,
+    endTime: nextEndTime,
+    location: nextLocation,
+    priority: nextPriority,
+    fieldTimestamps: nextFieldTimestamps,
+    userEditedFields: EDITABLE_FIELD_ORDER.filter((f) => editedSet.has(f)),
+    updatedAt: nowIso,
+  };
+
+  updated.reviewReasons = recomputeReviewReasons(updated);
+
+  return { ok: true, item: updated };
+}
+
+export function extractUserEditedFields(
+  item: ScheduleItem
+): EditableScheduleField[] {
+  const edited = new Set<EditableScheduleField>(item.userEditedFields ?? []);
+  for (const field of EDITABLE_FIELD_ORDER) {
+    if (item.fieldTimestamps[field]?.by === "user") {
+      edited.add(field);
+    }
+  }
+  return EDITABLE_FIELD_ORDER.filter((field) => edited.has(field));
+}
+
+export function formatScheduleDisplayTime(input: {
+  kind: ScheduleKind;
+  date?: string;
+  startTime?: string;
+  endTime?: string;
+}): string {
+  if (!input.date) {
+    return "Chưa có ngày";
+  }
+
+  const dayMonth = formatVietnamDayMonth(input.date);
+  if (input.kind === "deadline") {
+    return input.startTime
+      ? `${input.startTime}, ${dayMonth}`
+      : `Trước ${dayMonth}`;
+  }
+
+  if (input.startTime && input.endTime) {
+    return `${input.startTime}–${input.endTime}, ${dayMonth}`;
+  }
+  if (input.startTime) {
+    return `${input.startTime} – ?, ${dayMonth}`;
+  }
+  return `Chưa rõ giờ, ${dayMonth}`;
+}
+
+export function buildMissingReason(
+  kind: ScheduleKind,
+  missingFields: Array<"date" | "startTime">
+): string | undefined {
+  if (missingFields.length === 0) return undefined;
+
+  if (kind === "deadline") {
+    return "Cần chọn ngày cụ thể trước khi duyệt.";
+  }
+
+  const hasMissingDate = missingFields.includes("date");
+  const hasMissingStart = missingFields.includes("startTime");
+  if (hasMissingDate && hasMissingStart) {
+    return "Cần điền ngày và giờ bắt đầu trước khi duyệt.";
+  }
+  if (hasMissingDate) {
+    return "Cần điền ngày trước khi duyệt.";
+  }
+  return "Cần điền giờ bắt đầu trước khi duyệt.";
+}
+
 export function toScheduleItemView(item: ScheduleItem): ScheduleItemView {
   const effectiveDate = item.pendingUpdate?.date ?? item.date;
   const effectiveStart = item.pendingUpdate?.startTime ?? item.startTime;
+  const effectiveEnd = item.pendingUpdate?.endTime ?? item.endTime;
   const isCancelUpdate = item.pendingUpdate?.isCancelled === true;
 
   const missingFields: Array<"date" | "startTime"> = [];
@@ -339,16 +594,29 @@ export function toScheduleItemView(item: ScheduleItem): ScheduleItemView {
   }
 
   const canApprove = isCancelUpdate || missingFields.length === 0;
+  const missingReason = canApprove
+    ? undefined
+    : buildMissingReason(item.kind, missingFields);
   const needsReview =
     item.reviewReasons.length > 0 ||
     missingFields.length > 0 ||
     item.isRecurring;
 
+  const displayTime = formatScheduleDisplayTime({
+    kind: item.kind,
+    date: effectiveDate,
+    startTime: effectiveStart,
+    endTime: effectiveEnd,
+  });
+
   return {
     ...item,
     canApprove,
     missingFields,
+    missingReason,
+    displayTime,
     needsReview,
+    userEditedFields: extractUserEditedFields(item),
     conflicts: [],
   };
 }

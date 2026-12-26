@@ -1,22 +1,30 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
-import {
-  formatVietnamDayMonth,
-  formatVietnamTimestamp,
-} from "@/core/time";
+import { useState, type FormEvent } from "react";
+import { formatVietnamTimestamp } from "@/core/time";
 import type {
+  EditScheduleItemPatch,
   PriorityLevel,
   ReviewReason,
   ScheduleItemView,
+  ScheduleKind,
+  ScheduleView,
   SourcePlatform,
 } from "@/core/types";
+import {
+  approveItemApi,
+  dismissItemApi,
+  editItemApi,
+  restoreItemApi,
+} from "./item-actions";
 
 export interface DraftSidebarProps {
   draftItems: ScheduleItemView[];
+  ignoredItems?: ScheduleItemView[];
   selectedItemId?: string | null;
   onSelectItem?: (itemId: string | null) => void;
+  onScheduleUpdated?: (view: ScheduleView) => void;
   mobileOpen?: boolean;
   onCloseMobile?: () => void;
   emptyActionHref?: string;
@@ -40,33 +48,19 @@ const PRIORITY_LABELS: Record<PriorityLevel, string> = {
   low: "Ưu tiên thấp",
 };
 
-function formatSourceLabel(source: SourcePlatform, viaQuickPaste: boolean): string {
+const PRIORITY_OPTIONS: Array<{ value: PriorityLevel; label: string }> = [
+  { value: "high", label: "Cao" },
+  { value: "medium", label: "Vừa" },
+  { value: "low", label: "Thấp" },
+];
+
+function formatSourceLabel(
+  source: SourcePlatform,
+  viaQuickPaste: boolean
+): string {
   const base =
     source === "teams" ? "Teams" : source === "outlook" ? "Outlook" : "Gmail";
   return viaQuickPaste ? `${base} (dán nhanh)` : base;
-}
-
-function formatItemScheduleLine(item: ScheduleItemView): string {
-  const effectiveDate = item.pendingUpdate?.date ?? item.date;
-  const effectiveStart = item.pendingUpdate?.startTime ?? item.startTime;
-  const effectiveEnd = item.pendingUpdate?.endTime ?? item.endTime;
-
-  if (!effectiveDate) {
-    return "Chưa có ngày";
-  }
-
-  const dayMonth = formatVietnamDayMonth(effectiveDate);
-  if (item.kind === "deadline") {
-    return effectiveStart ? `${effectiveStart}, ${dayMonth}` : `Trước ${dayMonth}`;
-  }
-
-  if (effectiveStart && effectiveEnd) {
-    return `${effectiveStart}–${effectiveEnd}, ${dayMonth}`;
-  }
-  if (effectiveStart) {
-    return `${effectiveStart} – ?, ${dayMonth}`;
-  }
-  return `Chưa rõ giờ, ${dayMonth}`;
 }
 
 function normalizeSearch(value: string): string {
@@ -79,34 +73,108 @@ function normalizeSearch(value: string): string {
     .trim();
 }
 
+function CheckIcon({ className = "h-3.5 w-3.5" }: { className?: string }) {
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.4"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className}
+    >
+      <path d="M5 12.5l4.5 4.5L19 7.5" />
+    </svg>
+  );
+}
+
+function LockIcon({ className = "h-3.5 w-3.5" }: { className?: string }) {
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className}
+    >
+      <rect x="4" y="11" width="16" height="10" rx="2" />
+      <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+    </svg>
+  );
+}
+
+function ChevronIcon({ open }: { open: boolean }) {
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={`h-4 w-4 transition-transform ${open ? "rotate-180" : ""}`}
+    >
+      <path d="m6 9 6 6 6-6" />
+    </svg>
+  );
+}
+
 function DraftRow({
   item,
+  busy,
   onSelect,
+  onQuickApprove,
 }: {
   item: ScheduleItemView;
+  busy: boolean;
   onSelect: () => void;
+  onQuickApprove: () => void;
 }) {
-  return (
-    <button
-      type="button"
-      onClick={onSelect}
-      className="group flex w-full items-start gap-3 rounded-lg border border-dashed border-(--vien-nhap) bg-(--giay) p-3 text-left transition-colors hover:bg-(--nhap)/25"
-    >
-      <span
-        aria-hidden="true"
-        title={
-          item.canApprove
-            ? "Sẵn sàng kiểm tra chi tiết"
-            : "Còn thiếu thông tin bắt buộc"
-        }
-        className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full border-2 ${
-          item.canApprove
-            ? "border-(--vien-nhap)"
-            : "border-dashed border-(--vien-nhap) opacity-70"
-        }`}
-      />
+  const approveDisabled = !item.canApprove || busy;
+  const approveTitle = item.canApprove
+    ? "Duyệt nhanh vào Lịch chính thức"
+    : item.missingReason ?? "Còn thiếu thông tin bắt buộc trước khi duyệt.";
 
-      <div className="min-w-0 flex-1">
+  return (
+    <li className="flex items-stretch overflow-hidden rounded-lg border border-dashed border-(--vien-nhap) bg-(--giay) transition-colors hover:bg-(--nhap)/20">
+      <button
+        type="button"
+        disabled={approveDisabled}
+        onClick={onQuickApprove}
+        title={approveTitle}
+        aria-label={
+          item.canApprove
+            ? `Duyệt ${item.title}`
+            : `Chưa thể duyệt ${item.title}: ${approveTitle}`
+        }
+        className="group flex w-11 shrink-0 items-center justify-center border-r border-dashed border-(--ke) disabled:cursor-not-allowed"
+      >
+        <span
+          className={`flex h-6 w-6 items-center justify-center rounded-full border-2 transition-colors ${
+            item.canApprove
+              ? "border-(--vien-nhap) text-transparent group-enabled:group-hover:border-(--muc) group-enabled:group-hover:bg-(--muc) group-enabled:group-hover:text-white"
+              : "border-dashed border-(--vien-nhap) text-(--vien-nhap)/70 opacity-65"
+          }`}
+        >
+          {item.canApprove ? (
+            <CheckIcon className="h-3.5 w-3.5" />
+          ) : (
+            <LockIcon className="h-3 w-3" />
+          )}
+        </span>
+      </button>
+
+      <button
+        type="button"
+        onClick={onSelect}
+        className="group min-w-0 flex-1 px-3 py-2.5 text-left"
+      >
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="text-sm font-semibold text-(--chu) group-hover:text-(--muc)">
             {item.title}
@@ -119,7 +187,7 @@ function DraftRow({
         </div>
 
         <p className="mt-0.5 text-xs font-medium text-(--chi)">
-          {formatItemScheduleLine(item)}
+          {item.displayTime}
           {item.location ? ` · ${item.location}` : ""}
         </p>
 
@@ -132,25 +200,279 @@ function DraftRow({
               Lịch lặp
             </span>
           ) : null}
-          {item.needsReview ? (
+          {!item.canApprove ? (
+            <span className="text-[11px] font-semibold text-(--vien-nhap)">
+              {item.missingReason}
+            </span>
+          ) : item.needsReview ? (
             <span className="text-[11px] font-semibold text-(--vien-nhap)">
               Cần xem lại
             </span>
           ) : null}
         </div>
+      </button>
+    </li>
+  );
+}
+
+function EditDraftForm({
+  item,
+  busy,
+  onSave,
+  onCancel,
+}: {
+  item: ScheduleItemView;
+  busy: boolean;
+  onSave: (patch: EditScheduleItemPatch) => Promise<string | null>;
+  onCancel: () => void;
+}) {
+  const [title, setTitle] = useState(item.title);
+  const [course, setCourse] = useState(item.course ?? "");
+  const [kind, setKind] = useState<ScheduleKind>(item.kind);
+  const [date, setDate] = useState(item.date ?? "");
+  const [startTime, setStartTime] = useState(item.startTime ?? "");
+  const [endTime, setEndTime] = useState(item.endTime ?? "");
+  const [location, setLocation] = useState(item.location ?? "");
+  const [priority, setPriority] = useState<PriorityLevel>(item.priority);
+  const [formError, setFormError] = useState<string | null>(null);
+
+  async function handleSubmit(e: FormEvent) {
+    e.preventDefault();
+    if (busy) return;
+
+    const trimmedTitle = title.trim();
+    if (!trimmedTitle) {
+      setFormError("Tiêu đề mục lịch không được để trống.");
+      return;
+    }
+
+    if (kind === "event") {
+      if (endTime && !startTime) {
+        setFormError("Cần điền giờ bắt đầu trước khi đặt giờ kết thúc.");
+        return;
+      }
+      if (startTime && endTime && endTime <= startTime) {
+        setFormError("Giờ kết thúc phải sau giờ bắt đầu.");
+        return;
+      }
+    }
+
+    setFormError(null);
+    const err = await onSave({
+      title: trimmedTitle,
+      course: course.trim() ? course.trim() : null,
+      kind,
+      date: date ? date : null,
+      startTime: startTime ? startTime : null,
+      endTime: kind === "deadline" ? null : endTime ? endTime : null,
+      location: location.trim() ? location.trim() : null,
+      priority,
+    });
+
+    if (err) {
+      setFormError(err);
+    }
+  }
+
+  return (
+    <form onSubmit={handleSubmit} className="mt-3 space-y-3 border-t border-(--ke) pt-3">
+      <div>
+        <label
+          htmlFor={`edit-title-${item.id}`}
+          className="block text-[11px] font-bold uppercase tracking-wide text-(--chi)"
+        >
+          Tiêu đề
+        </label>
+        <input
+          id={`edit-title-${item.id}`}
+          type="text"
+          value={title}
+          onChange={(e) => setTitle(e.target.value)}
+          className="mt-1 w-full rounded-lg border border-(--ke) bg-(--giay) px-2.5 py-1.5 text-sm text-(--chu) focus:border-(--muc) focus:outline-none"
+        />
       </div>
-    </button>
+
+      <div className="grid grid-cols-2 gap-2.5">
+        <div>
+          <label
+            htmlFor={`edit-kind-${item.id}`}
+            className="block text-[11px] font-bold uppercase tracking-wide text-(--chi)"
+          >
+            Loại mục lịch
+          </label>
+          <select
+            id={`edit-kind-${item.id}`}
+            value={kind}
+            onChange={(e) => setKind(e.target.value as ScheduleKind)}
+            className="mt-1 w-full rounded-lg border border-(--ke) bg-(--giay) px-2.5 py-1.5 text-sm text-(--chu) focus:border-(--muc) focus:outline-none"
+          >
+            <option value="event">Sự kiện</option>
+            <option value="deadline">Deadline</option>
+          </select>
+        </div>
+
+        <div>
+          <label
+            htmlFor={`edit-priority-${item.id}`}
+            className="block text-[11px] font-bold uppercase tracking-wide text-(--chi)"
+          >
+            Mức ưu tiên
+          </label>
+          <select
+            id={`edit-priority-${item.id}`}
+            value={priority}
+            onChange={(e) => setPriority(e.target.value as PriorityLevel)}
+            className="mt-1 w-full rounded-lg border border-(--ke) bg-(--giay) px-2.5 py-1.5 text-sm text-(--chu) focus:border-(--muc) focus:outline-none"
+          >
+            {PRIORITY_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
+
+      <div>
+        <label
+          htmlFor={`edit-course-${item.id}`}
+          className="block text-[11px] font-bold uppercase tracking-wide text-(--chi)"
+        >
+          Môn học
+        </label>
+        <input
+          id={`edit-course-${item.id}`}
+          type="text"
+          value={course}
+          onChange={(e) => setCourse(e.target.value)}
+          placeholder="Không bắt buộc"
+          className="mt-1 w-full rounded-lg border border-(--ke) bg-(--giay) px-2.5 py-1.5 text-sm text-(--chu) placeholder:text-(--chi)/60 focus:border-(--muc) focus:outline-none"
+        />
+      </div>
+
+      <div>
+        <label
+          htmlFor={`edit-date-${item.id}`}
+          className="block text-[11px] font-bold uppercase tracking-wide text-(--chi)"
+        >
+          Ngày
+        </label>
+        <input
+          id={`edit-date-${item.id}`}
+          type="date"
+          value={date}
+          onChange={(e) => setDate(e.target.value)}
+          className="mt-1 w-full rounded-lg border border-(--ke) bg-(--giay) px-2.5 py-1.5 text-sm text-(--chu) focus:border-(--muc) focus:outline-none"
+        />
+      </div>
+
+      <div className={kind === "event" ? "grid grid-cols-2 gap-2.5" : ""}>
+        <div>
+          <label
+            htmlFor={`edit-start-${item.id}`}
+            className="block text-[11px] font-bold uppercase tracking-wide text-(--chi)"
+          >
+            {kind === "deadline" ? "Giờ (không bắt buộc)" : "Giờ bắt đầu"}
+          </label>
+          <input
+            id={`edit-start-${item.id}`}
+            type="time"
+            value={startTime}
+            onChange={(e) => setStartTime(e.target.value)}
+            className="mt-1 w-full rounded-lg border border-(--ke) bg-(--giay) px-2.5 py-1.5 text-sm text-(--chu) focus:border-(--muc) focus:outline-none"
+          />
+        </div>
+
+        {kind === "event" ? (
+          <div>
+            <label
+              htmlFor={`edit-end-${item.id}`}
+              className="block text-[11px] font-bold uppercase tracking-wide text-(--chi)"
+            >
+              Giờ kết thúc
+            </label>
+            <input
+              id={`edit-end-${item.id}`}
+              type="time"
+              value={endTime}
+              onChange={(e) => setEndTime(e.target.value)}
+              className="mt-1 w-full rounded-lg border border-(--ke) bg-(--giay) px-2.5 py-1.5 text-sm text-(--chu) focus:border-(--muc) focus:outline-none"
+            />
+          </div>
+        ) : null}
+      </div>
+
+      <div>
+        <label
+          htmlFor={`edit-location-${item.id}`}
+          className="block text-[11px] font-bold uppercase tracking-wide text-(--chi)"
+        >
+          Địa điểm
+        </label>
+        <input
+          id={`edit-location-${item.id}`}
+          type="text"
+          value={location}
+          onChange={(e) => setLocation(e.target.value)}
+          placeholder="Phòng học, hội trường hoặc link họp"
+          className="mt-1 w-full rounded-lg border border-(--ke) bg-(--giay) px-2.5 py-1.5 text-sm text-(--chu) placeholder:text-(--chi)/60 focus:border-(--muc) focus:outline-none"
+        />
+      </div>
+
+      {formError ? (
+        <div
+          role="alert"
+          className="rounded-lg bg-(--do-nhat) px-3 py-2 text-xs font-medium text-(--do)"
+        >
+          {formError}
+        </div>
+      ) : null}
+
+      <div className="flex flex-wrap items-center gap-2 pt-1">
+        <button
+          type="submit"
+          disabled={busy}
+          className="rounded-full bg-(--muc) px-4 py-1.5 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+        >
+          {busy ? "Đang lưu..." : "Lưu thay đổi"}
+        </button>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={onCancel}
+          className="rounded-full border border-(--ke) bg-(--giay) px-3.5 py-1.5 text-xs font-semibold text-(--chu) hover:bg-(--ban)"
+        >
+          Hủy
+        </button>
+      </div>
+    </form>
   );
 }
 
 function DraftDetail({
   item,
+  busy,
   onBack,
+  onApprove,
+  onEdit,
+  onDismiss,
 }: {
   item: ScheduleItemView;
+  busy: boolean;
   onBack: () => void;
+  onApprove: () => void;
+  onEdit: (patch: EditScheduleItemPatch) => Promise<string | null>;
+  onDismiss: () => void;
 }) {
+  const [isEditing, setIsEditing] = useState(false);
   const kindLabel = item.kind === "deadline" ? "Deadline mới" : "Sự kiện mới";
+
+  const editButtonLabel = !item.canApprove
+    ? item.missingFields.includes("date") &&
+      !item.missingFields.includes("startTime")
+      ? "Chọn ngày"
+      : "Điền phần thiếu"
+    : "Sửa";
 
   return (
     <div className="flex flex-col gap-3">
@@ -176,47 +498,116 @@ function DraftDetail({
           {item.title}
         </h3>
 
-        {item.course ? (
-          <p className="mt-0.5 text-xs font-medium text-(--chi)">
-            Môn học: <span className="text-(--chu)">{item.course}</span>
-          </p>
-        ) : null}
+        {isEditing ? (
+          <EditDraftForm
+            item={item}
+            busy={busy}
+            onSave={async (patch) => {
+              const err = await onEdit(patch);
+              if (!err) {
+                setIsEditing(false);
+              }
+              return err;
+            }}
+            onCancel={() => setIsEditing(false)}
+          />
+        ) : (
+          <>
+            {item.course ? (
+              <p className="mt-0.5 text-xs font-medium text-(--chi)">
+                Môn học: <span className="text-(--chu)">{item.course}</span>
+              </p>
+            ) : null}
 
-        <dl className="mt-3 space-y-2 border-t border-(--ke) pt-3 text-sm">
-          <div className="flex items-start justify-between gap-3">
-            <dt className="text-xs text-(--chi)">Thời gian</dt>
-            <dd className="text-right font-semibold text-(--chu)">
-              {formatItemScheduleLine(item)}
-            </dd>
-          </div>
-          {item.location ? (
-            <div className="flex items-start justify-between gap-3">
-              <dt className="text-xs text-(--chi)">Địa điểm</dt>
-              <dd className="text-right font-medium text-(--chu)">
-                {item.location}
-              </dd>
-            </div>
-          ) : null}
-          {item.isRecurring ? (
-            <div className="flex items-start justify-between gap-3">
-              <dt className="text-xs text-(--chi)">Chu kỳ</dt>
-              <dd className="text-right font-semibold text-(--vien-nhap)">
-                Lịch lặp (chỉ sự kiện sắp tới gần nhất)
-              </dd>
-            </div>
-          ) : null}
-        </dl>
+            <dl className="mt-3 space-y-2 border-t border-(--ke) pt-3 text-sm">
+              <div className="flex items-start justify-between gap-3">
+                <dt className="text-xs text-(--chi)">Thời gian</dt>
+                <dd className="text-right font-semibold text-(--chu)">
+                  {item.displayTime}
+                </dd>
+              </div>
+              {item.location ? (
+                <div className="flex items-start justify-between gap-3">
+                  <dt className="text-xs text-(--chi)">Địa điểm</dt>
+                  <dd className="text-right font-medium text-(--chu)">
+                    {item.location}
+                  </dd>
+                </div>
+              ) : null}
+              {item.isRecurring ? (
+                <div className="flex items-start justify-between gap-3">
+                  <dt className="text-xs text-(--chi)">Chu kỳ</dt>
+                  <dd className="text-right font-semibold text-(--vien-nhap)">
+                    Lịch lặp (chỉ sự kiện sắp tới gần nhất)
+                  </dd>
+                </div>
+              ) : null}
+            </dl>
 
-        {item.needsReview ? (
-          <div className="mt-4 rounded-lg bg-(--da) p-3 text-xs text-(--chu)">
-            <p className="font-bold text-(--vien-nhap)">Cần xem lại</p>
-            <ul className="mt-1.5 list-disc space-y-1 pl-4">
-              {item.reviewReasons.map((reason) => (
-                <li key={reason}>{REVIEW_REASON_LABELS[reason]}</li>
-              ))}
-            </ul>
-          </div>
-        ) : null}
+            {!item.canApprove && item.missingReason ? (
+              <div
+                role="status"
+                className="mt-3 flex items-start gap-2 rounded-lg border border-dashed border-(--vien-nhap) bg-(--da) p-3 text-xs text-(--chu)"
+              >
+                <LockIcon className="mt-0.5 h-4 w-4 shrink-0 text-(--vien-nhap)" />
+                <div>
+                  <p className="font-bold text-(--vien-nhap)">Chưa thể duyệt</p>
+                  <p className="mt-0.5">{item.missingReason}</p>
+                </div>
+              </div>
+            ) : null}
+
+            {item.needsReview && item.reviewReasons.length > 0 ? (
+              <div className="mt-3 rounded-lg bg-(--da) p-3 text-xs text-(--chu)">
+                <p className="font-bold text-(--vien-nhap)">Cần xem lại</p>
+                <ul className="mt-1.5 list-disc space-y-1 pl-4">
+                  {item.reviewReasons.map((reason) => (
+                    <li key={reason}>{REVIEW_REASON_LABELS[reason]}</li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+
+            <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-(--ke) pt-3.5">
+              <button
+                type="button"
+                disabled={!item.canApprove || busy}
+                onClick={onApprove}
+                title={
+                  item.canApprove
+                    ? "Duyệt vào Lịch chính thức"
+                    : item.missingReason
+                }
+                className="inline-flex items-center gap-1.5 rounded-full bg-(--muc) px-4 py-1.5 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                {!item.canApprove ? (
+                  <LockIcon className="h-3.5 w-3.5" />
+                ) : (
+                  <CheckIcon className="h-3.5 w-3.5" />
+                )}
+                <span>{busy ? "Đang xử lý..." : "Duyệt"}</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => setIsEditing(true)}
+                className="rounded-full border border-(--muc) bg-(--giay) px-3.5 py-1.5 text-xs font-semibold text-(--muc) transition-colors hover:bg-(--muc-nhat)"
+              >
+                {editButtonLabel}
+              </button>
+
+              <button
+                type="button"
+                disabled={busy}
+                onClick={onDismiss}
+                className="ml-auto rounded-full px-2.5 py-1.5 text-xs font-semibold text-(--chi) transition-colors hover:bg-(--ban) hover:text-(--chu)"
+              >
+                Bỏ qua
+              </button>
+            </div>
+          </>
+        )}
       </article>
 
       <section aria-label="Trích dẫn thông báo gốc" className="space-y-2">
@@ -271,8 +662,10 @@ function DraftDetail({
 
 export function DraftSidebar({
   draftItems,
+  ignoredItems = [],
   selectedItemId,
   onSelectItem,
+  onScheduleUpdated,
   mobileOpen = false,
   onCloseMobile,
   emptyActionHref = "/dan-nhanh",
@@ -282,6 +675,12 @@ export function DraftSidebar({
     null
   );
   const [searchQuery, setSearchQuery] = useState("");
+  const [ignoredOpen, setIgnoredOpen] = useState(true);
+  const [busyItemId, setBusyItemId] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{
+    tone: "success" | "error";
+    text: string;
+  } | null>(null);
 
   const activeSelectedId =
     selectedItemId !== undefined ? selectedItemId : internalSelectedId;
@@ -297,15 +696,107 @@ export function DraftSidebar({
     ? draftItems.find((item) => item.id === activeSelectedId) ?? null
     : null;
 
+  function pickNextSelection(removedId: string, nextDrafts: ScheduleItemView[]) {
+    if (activeSelectedId !== removedId) return;
+    const oldIdx = draftItems.findIndex((item) => item.id === removedId);
+    const nextCandidate =
+      nextDrafts[oldIdx] ?? nextDrafts[oldIdx - 1] ?? null;
+    setSelectedId(nextCandidate ? nextCandidate.id : null);
+  }
+
+  async function handleApprove(itemId: string) {
+    if (busyItemId) return;
+    setBusyItemId(itemId);
+    setNotice(null);
+    const res = await approveItemApi(itemId);
+    setBusyItemId(null);
+
+    if (!res.ok) {
+      setNotice({ tone: "error", text: res.error });
+      return;
+    }
+
+    onScheduleUpdated?.(res.scheduleView);
+    pickNextSelection(itemId, res.scheduleView.draftItems);
+    setNotice({
+      tone: "success",
+      text: `Đã duyệt “${res.item.title}” vào Lịch chính thức.`,
+    });
+  }
+
+  async function handleEdit(
+    itemId: string,
+    patch: EditScheduleItemPatch
+  ): Promise<string | null> {
+    if (busyItemId) return "Đang xử lý yêu cầu trước đó.";
+    setBusyItemId(itemId);
+    setNotice(null);
+    const res = await editItemApi(itemId, patch);
+    setBusyItemId(null);
+
+    if (!res.ok) {
+      return res.error;
+    }
+
+    onScheduleUpdated?.(res.scheduleView);
+    setNotice({
+      tone: "success",
+      text: `Đã lưu thay đổi cho “${res.item.title}”.`,
+    });
+    return null;
+  }
+
+  async function handleDismiss(itemId: string) {
+    if (busyItemId) return;
+    setBusyItemId(itemId);
+    setNotice(null);
+    const res = await dismissItemApi(itemId);
+    setBusyItemId(null);
+
+    if (!res.ok) {
+      setNotice({ tone: "error", text: res.error });
+      return;
+    }
+
+    onScheduleUpdated?.(res.scheduleView);
+    pickNextSelection(itemId, res.scheduleView.draftItems);
+    setIgnoredOpen(true);
+    setNotice({
+      tone: "success",
+      text: `Đã bỏ qua “${res.item.title}”. Bạn có thể khôi phục trong mục Đã bỏ qua.`,
+    });
+  }
+
+  async function handleRestore(itemId: string) {
+    if (busyItemId) return;
+    setBusyItemId(itemId);
+    setNotice(null);
+    const res = await restoreItemApi(itemId);
+    setBusyItemId(null);
+
+    if (!res.ok) {
+      setNotice({ tone: "error", text: res.error });
+      return;
+    }
+
+    onScheduleUpdated?.(res.scheduleView);
+    setNotice({
+      tone: "success",
+      text: `Đã khôi phục “${res.item.title}” về Lịch nháp.`,
+    });
+  }
+
   const normalizedQuery = normalizeSearch(searchQuery);
-  const filteredItems = normalizedQuery
-    ? draftItems.filter((item) => {
-        const haystack = normalizeSearch(
-          `${item.title} ${item.course ?? ""} ${item.location ?? ""}`
-        );
-        return haystack.includes(normalizedQuery);
-      })
-    : draftItems;
+  const matchesQuery = (item: ScheduleItemView) => {
+    if (!normalizedQuery) return true;
+    const haystack = normalizeSearch(
+      `${item.title} ${item.course ?? ""} ${item.location ?? ""}`
+    );
+    return haystack.includes(normalizedQuery);
+  };
+
+  const filteredItems = draftItems.filter(matchesQuery);
+  const filteredIgnored = ignoredItems.filter(matchesQuery);
 
   const undatedItems = filteredItems.filter(
     (item) => !(item.pendingUpdate?.date ?? item.date)
@@ -342,11 +833,40 @@ export function DraftSidebar({
         ) : null}
       </div>
 
+      {notice ? (
+        <div
+          role={notice.tone === "error" ? "alert" : "status"}
+          className={`mb-3 flex items-start justify-between gap-2 rounded-lg px-3 py-2 text-xs font-medium ${
+            notice.tone === "error"
+              ? "bg-(--do-nhat) text-(--do)"
+              : "bg-(--muc-nhat) text-(--chu)"
+          }`}
+        >
+          <span>{notice.text}</span>
+          <button
+            type="button"
+            onClick={() => setNotice(null)}
+            aria-label="Đóng thông báo"
+            className="shrink-0 font-bold opacity-70 hover:opacity-100"
+          >
+            ×
+          </button>
+        </div>
+      ) : null}
+
       {selectedItem ? (
-        <DraftDetail item={selectedItem} onBack={() => setSelectedId(null)} />
+        <DraftDetail
+          key={selectedItem.id}
+          item={selectedItem}
+          busy={busyItemId === selectedItem.id}
+          onBack={() => setSelectedId(null)}
+          onApprove={() => void handleApprove(selectedItem.id)}
+          onEdit={(patch) => handleEdit(selectedItem.id, patch)}
+          onDismiss={() => void handleDismiss(selectedItem.id)}
+        />
       ) : (
         <>
-          {draftItems.length > 0 ? (
+          {draftItems.length > 0 || ignoredItems.length > 0 ? (
             <div className="mb-3">
               <label htmlFor="draft-search" className="sr-only">
                 Tìm trong Lịch nháp
@@ -385,7 +905,7 @@ export function DraftSidebar({
             </div>
           ) : filteredItems.length === 0 ? (
             <p className="rounded-lg border border-(--ke) bg-(--giay) p-4 text-xs text-(--chi)">
-              Không tìm thấy mục lịch nào khớp từ khóa.
+              Không tìm thấy mục lịch chờ duyệt nào khớp từ khóa.
             </p>
           ) : (
             <div className="flex flex-col gap-4">
@@ -394,15 +914,17 @@ export function DraftSidebar({
                   <h3 className="text-xs font-bold uppercase tracking-wide text-(--vien-nhap)">
                     Chưa có ngày ({undatedItems.length})
                   </h3>
-                  <div className="space-y-2">
+                  <ul className="space-y-2">
                     {undatedItems.map((item) => (
                       <DraftRow
                         key={item.id}
                         item={item}
+                        busy={busyItemId === item.id}
                         onSelect={() => setSelectedId(item.id)}
+                        onQuickApprove={() => void handleApprove(item.id)}
                       />
                     ))}
-                  </div>
+                  </ul>
                 </section>
               ) : null}
 
@@ -411,19 +933,72 @@ export function DraftSidebar({
                   <h3 className="text-xs font-bold uppercase tracking-wide text-(--chi)">
                     Chờ duyệt ({datedItems.length})
                   </h3>
-                  <div className="space-y-2">
+                  <ul className="space-y-2">
                     {datedItems.map((item) => (
                       <DraftRow
                         key={item.id}
                         item={item}
+                        busy={busyItemId === item.id}
                         onSelect={() => setSelectedId(item.id)}
+                        onQuickApprove={() => void handleApprove(item.id)}
                       />
                     ))}
-                  </div>
+                  </ul>
                 </section>
               ) : null}
             </div>
           )}
+
+          {ignoredItems.length > 0 ? (
+            <section
+              aria-label="Danh sách Đã bỏ qua"
+              className="mt-5 border-t border-(--ke) pt-4"
+            >
+              <button
+                type="button"
+                aria-expanded={ignoredOpen}
+                onClick={() => setIgnoredOpen((prev) => !prev)}
+                className="flex w-full items-center justify-between gap-2 text-left text-xs font-bold uppercase tracking-wide text-(--chi) hover:text-(--chu)"
+              >
+                <span>Đã bỏ qua ({ignoredItems.length})</span>
+                <ChevronIcon open={ignoredOpen} />
+              </button>
+
+              {ignoredOpen ? (
+                filteredIgnored.length === 0 ? (
+                  <p className="mt-2 rounded-lg border border-(--ke) bg-(--giay) p-3 text-xs text-(--chi)">
+                    Không có mục đã bỏ qua nào khớp từ khóa.
+                  </p>
+                ) : (
+                  <ul className="mt-2 divide-y divide-(--ke) overflow-hidden rounded-lg border border-(--ke) bg-(--giay)">
+                    {filteredIgnored.map((item) => (
+                      <li
+                        key={item.id}
+                        className="flex items-center justify-between gap-3 px-3 py-2.5 text-xs"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate font-medium text-(--chi)">
+                            {item.title}
+                          </p>
+                          <p className="mt-0.5 text-[11px] text-(--chi)/80">
+                            {item.displayTime}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={busyItemId === item.id}
+                          onClick={() => void handleRestore(item.id)}
+                          className="shrink-0 font-semibold text-(--muc) underline underline-offset-4 hover:opacity-80 disabled:opacity-50"
+                        >
+                          {busyItemId === item.id ? "Đang khôi phục..." : "Khôi phục"}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )
+              ) : null}
+            </section>
+          ) : null}
         </>
       )}
     </aside>

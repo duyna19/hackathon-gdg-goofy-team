@@ -19,6 +19,7 @@ export default async function QuickPastePage() {
   return (
     <QuickPasteWorkspace
       initialDraftItems={scheduleView.draftItems}
+      initialIgnoredItems={scheduleView.ignoredItems}
       initialVietnamDateTimeLocal={formatVietnamDateTimeLocal(now)}
       isDemo={session.isDemo}
       demoAiLimit={session.demoAiLimit}
