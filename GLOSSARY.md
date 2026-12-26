@@ -29,7 +29,7 @@ Thông báo nói về một mục lịch đã có mà không đổi điều gì.
 _Avoid_: Trùng lịch (đó là xung đột)
 
 **Thông báo bị lọc** (Filtered notice):
-Thông báo không nói về mục lịch nào.
+Thông báo không nói về mục lịch nào, hoặc chỉ nói về việc đã qua.
 _Avoid_: Tin rác, spam, nhiễu
 
 **Dữ liệu mẫu** (Sample data):
@@ -97,5 +97,9 @@ Từ chối một mục lịch nháp hoặc bản cập nhật, lịch chính th
 _Avoid_: Xóa, reject
 
 **Tách** (Split):
-Gỡ một thông báo ra khỏi mục lịch mà nó đã bị gộp nhầm vào.
+Đưa một thông báo ra khỏi mục lịch mà nó đã bị gộp nhầm vào.
 _Avoid_: Hủy gộp, unmerge
+
+**Gỡ** (Remove):
+Đưa một mục lịch đã duyệt ra khỏi lịch chính thức, vào danh sách đã bỏ qua.
+_Avoid_: Xóa, hủy (đó là báo hủy)
