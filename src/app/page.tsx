@@ -35,6 +35,7 @@ export default async function HomePage({
 
   return (
     <CalendarShell
+      serverNowIso={scheduleView.serverNowIso}
       vietnamDate={scheduleView.vietnamDate}
       vietnamTime={getVietnamTimeString(now)}
       weekDays={days}

@@ -271,6 +271,7 @@ export interface ScheduleItemView extends ScheduleItem {
   missingFields: Array<"date" | "startTime">;
   missingReason?: string;
   displayTime: string;
+  isPast: boolean;
   needsReview: boolean;
   userEditedFields: EditableScheduleField[];
   conflicts: ConflictRef[];
