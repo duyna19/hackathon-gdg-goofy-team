@@ -1,9 +1,14 @@
 import { z } from "zod";
-import { formatVietnamDayMonth, isSchedulePast } from "./time";
+import {
+  formatVietnamDayMonth,
+  isSchedulePast,
+  parseTimeToMinutes,
+} from "./time";
 import type {
   AiBatchOutput,
   AiExtractedItem,
   Citation,
+  ConflictRef,
   DismissedUpdateSignature,
   EditableScheduleField,
   EditScheduleItemPatch,
@@ -1748,7 +1753,8 @@ export function buildMissingReason(
 
 export function toScheduleItemView(
   item: ScheduleItem,
-  now: Date = new Date()
+  now: Date = new Date(),
+  conflicts: ConflictRef[] = []
 ): ScheduleItemView {
   const effectiveDate = item.pendingUpdate?.date ?? item.date;
   const effectiveStart = item.pendingUpdate?.startTime ?? item.startTime;
@@ -1803,8 +1809,149 @@ export function toScheduleItemView(
     needsReview,
     recentlyChangedFields,
     userEditedFields: extractUserEditedFields(item),
-    conflicts: [],
+    conflicts,
   };
+}
+
+interface ConflictSlot {
+  item: ScheduleItem;
+  date: string;
+  startTime: string;
+  endTime?: string;
+  startMin: number;
+  endMin?: number;
+}
+
+function formatConflictTimeRange(startTime: string, endTime?: string): string {
+  return endTime ? `${startTime}–${endTime}` : `${startTime} – ?`;
+}
+
+function extractConflictSlot(item: ScheduleItem): ConflictSlot | null {
+  if (item.kind !== "event") return null;
+  if (item.status === "ignored") return null;
+
+  if (item.pendingUpdate) {
+    if (item.pendingUpdate.isCancelled === true) return null;
+    const date = item.pendingUpdate.date ?? item.date;
+    const startTime = item.pendingUpdate.startTime ?? item.startTime;
+    const rawEndTime = item.pendingUpdate.endTime ?? item.endTime;
+    if (!date || !startTime) return null;
+    const startMin = parseTimeToMinutes(startTime);
+    const rawEndMin = rawEndTime ? parseTimeToMinutes(rawEndTime) : undefined;
+    const endTime =
+      rawEndMin !== undefined && rawEndMin > startMin ? rawEndTime : undefined;
+    const endMin = endTime ? rawEndMin : undefined;
+    return { item, date, startTime, endTime, startMin, endMin };
+  }
+
+  if (item.isCancelled) return null;
+  if (!item.date || !item.startTime) return null;
+  const startMin = parseTimeToMinutes(item.startTime);
+  const rawEndMin = item.endTime
+    ? parseTimeToMinutes(item.endTime)
+    : undefined;
+  const endTime =
+    rawEndMin !== undefined && rawEndMin > startMin ? item.endTime : undefined;
+  const endMin = endTime ? rawEndMin : undefined;
+
+  return {
+    item,
+    date: item.date,
+    startTime: item.startTime,
+    endTime,
+    startMin,
+    endMin,
+  };
+}
+
+function doConflictSlotsOverlap(a: ConflictSlot, b: ConflictSlot): boolean {
+  if (a.date !== b.date) return false;
+
+  if (a.endMin !== undefined && b.endMin !== undefined) {
+    return a.startMin < b.endMin && b.startMin < a.endMin;
+  }
+  if (a.endMin === undefined && b.endMin !== undefined) {
+    return b.startMin <= a.startMin && a.startMin < b.endMin;
+  }
+  if (a.endMin !== undefined && b.endMin === undefined) {
+    return a.startMin <= b.startMin && b.startMin < a.endMin;
+  }
+  return a.startMin === b.startMin;
+}
+
+function toConflictRef(slot: ConflictSlot): ConflictRef {
+  return {
+    itemId: slot.item.id,
+    title: slot.item.title,
+    date: slot.date,
+    startTime: slot.startTime,
+    ...(slot.endTime ? { endTime: slot.endTime } : {}),
+    status: slot.item.status,
+    timeRange: formatConflictTimeRange(slot.startTime, slot.endTime),
+    displayTime: formatScheduleDisplayTime({
+      kind: "event",
+      date: slot.date,
+      startTime: slot.startTime,
+      endTime: slot.endTime,
+    }),
+  };
+}
+
+/**
+ * Computes symmetric schedule conflicts across both Lịch nháp (pending_review)
+ * and Lịch chính thức (approved), excluding ignored items, deadlines, and
+ * cancelled items. Pending updates are evaluated at their proposed time only.
+ */
+export function computeConflicts(
+  items: ScheduleItem[]
+): Map<string, ConflictRef[]> {
+  const conflictsById = new Map<string, ConflictRef[]>();
+  const slotsByDate = new Map<string, ConflictSlot[]>();
+
+  for (const item of items) {
+    const slot = extractConflictSlot(item);
+    if (!slot) continue;
+    const list = slotsByDate.get(slot.date);
+    if (list) {
+      list.push(slot);
+    } else {
+      slotsByDate.set(slot.date, [slot]);
+    }
+  }
+
+  for (const daySlots of slotsByDate.values()) {
+    if (daySlots.length < 2) continue;
+
+    for (let i = 0; i < daySlots.length; i += 1) {
+      const a = daySlots[i];
+      for (let j = i + 1; j < daySlots.length; j += 1) {
+        const b = daySlots[j];
+        if (a.item.id === b.item.id) continue;
+        if (!doConflictSlotsOverlap(a, b)) continue;
+
+        const listA = conflictsById.get(a.item.id) ?? [];
+        listA.push(toConflictRef(b));
+        conflictsById.set(a.item.id, listA);
+
+        const listB = conflictsById.get(b.item.id) ?? [];
+        listB.push(toConflictRef(a));
+        conflictsById.set(b.item.id, listB);
+      }
+    }
+  }
+
+  for (const list of conflictsById.values()) {
+    list.sort((a, b) => {
+      if (a.startTime !== b.startTime) {
+        return a.startTime.localeCompare(b.startTime);
+      }
+      const titleCmp = a.title.localeCompare(b.title, "vi");
+      if (titleCmp !== 0) return titleCmp;
+      return a.itemId.localeCompare(b.itemId);
+    });
+  }
+
+  return conflictsById;
 }
 
 function makeDateTimeKey(date?: string, startTime?: string): string | null {

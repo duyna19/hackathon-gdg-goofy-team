@@ -9,6 +9,7 @@ import type {
   ReviewReason,
   ScheduleItemView,
   ScheduleKind,
+  ScheduleStatus,
   SourcePlatform,
 } from "@/core/types";
 
@@ -50,6 +51,31 @@ function formatSourceLabel(
   const base =
     source === "teams" ? "Teams" : source === "outlook" ? "Outlook" : "Gmail";
   return viaQuickPaste ? `${base} (dán nhanh)` : base;
+}
+
+function formatConflictStatusLabel(status: ScheduleStatus): string {
+  if (status === "approved") return "Lịch chính thức";
+  if (status === "pending_review") return "Lịch nháp";
+  return "Đã bỏ qua";
+}
+
+function WarningIcon({ className = "h-4 w-4" }: { className?: string }) {
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className}
+    >
+      <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z" />
+      <path d="M12 9v4" />
+      <path d="M12 17h.01" />
+    </svg>
+  );
 }
 
 export function OfficialItemModal({
@@ -173,6 +199,13 @@ export function OfficialItemModal({
               <span className="rounded-full bg-(--dai) px-2.5 py-0.5 text-[11px] font-semibold text-(--chu)">
                 {PRIORITY_LABELS[item.priority]}
               </span>
+              {item.conflicts.length > 0 ? (
+                <span className="rounded-full bg-(--do-nhat) px-2.5 py-0.5 text-[11px] font-bold text-(--do)">
+                  {item.conflicts.length > 1
+                    ? `Xung đột (${item.conflicts.length})`
+                    : "Xung đột"}
+                </span>
+              ) : null}
               {item.isCancelled ? (
                 <span className="rounded-full bg-(--do-nhat) px-2.5 py-0.5 text-[11px] font-semibold text-(--do)">
                   đã hủy
@@ -457,6 +490,48 @@ export function OfficialItemModal({
                   </div>
                 ) : null}
               </dl>
+
+              {item.conflicts.length > 0 ? (
+                <div
+                  role="alert"
+                  aria-label="Cảnh báo xung đột"
+                  className="rounded-lg border border-(--do)/35 bg-(--do-nhat) p-3 text-xs text-(--chu)"
+                >
+                  <div className="flex items-center gap-1.5 font-bold text-(--do)">
+                    <WarningIcon className="h-4 w-4 shrink-0" />
+                    <span>
+                      {item.conflicts.length === 1
+                        ? "Cảnh báo xung đột với 1 sự kiện khác"
+                        : `Cảnh báo xung đột với ${item.conflicts.length} sự kiện khác`}
+                    </span>
+                  </div>
+                  <ul className="mt-2 space-y-1.5">
+                    {item.conflicts.map((conflict) => (
+                      <li
+                        key={conflict.itemId}
+                        className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 rounded-md bg-(--giay)/90 px-2.5 py-1.5"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <span className="font-semibold text-(--chu)">
+                            {conflict.title}
+                          </span>
+                          <span className="ml-1.5 text-[11px] font-semibold text-(--do)">
+                            {conflict.displayTime}
+                          </span>
+                        </div>
+                        <span className="shrink-0 rounded-full bg-(--ban) px-2 py-0.5 text-[10px] font-semibold text-(--chi)">
+                          {formatConflictStatusLabel(conflict.status)}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                  <p className="mt-2 text-[11px] text-(--chi)">
+                    Bạn có thể bấm <strong className="text-(--chu)">Sửa</strong>{" "}
+                    để đổi giờ hoặc <strong className="text-(--chu)">Gỡ</strong>{" "}
+                    mục lịch này để hết xung đột.
+                  </p>
+                </div>
+              ) : null}
 
               {item.needsReview && item.reviewReasons.length > 0 ? (
                 <div className="rounded-lg bg-(--da) p-3 text-xs text-(--chu)">

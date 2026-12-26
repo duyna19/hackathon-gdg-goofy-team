@@ -284,7 +284,12 @@ export interface ConflictRef {
   date: string;
   startTime: string;
   endTime?: string;
+  status: ScheduleStatus;
+  timeRange: string;
+  displayTime: string;
 }
+
+export type ConflictInfo = ConflictRef;
 
 export interface ScheduleItemView extends ScheduleItem {
   canApprove: boolean;
@@ -350,6 +355,30 @@ export interface SyncConnectionResult {
   error?: string;
 }
 
+export interface SyncAllConnectionEntry {
+  userId: string;
+  connectionId: string;
+  source: SourcePlatform;
+  accountEmail: string;
+  status: SyncConnectionResult["status"];
+  fetchedCount: number;
+  createdCount: number;
+  filteredCount: number;
+  pushSent: boolean;
+  lastSyncedAt?: string;
+  error?: string;
+}
+
+export interface SyncAllConnectionsResult {
+  checkedAt: string;
+  totalConnections: number;
+  syncedCount: number;
+  skippedLockedCount: number;
+  errorCount: number;
+  totalCreatedItems: number;
+  results: SyncAllConnectionEntry[];
+}
+
 export interface ConnectGmailInput {
   googleSub: string;
   email: string;
@@ -388,6 +417,73 @@ export interface QuickPasteResult {
   remainingDemoAiCalls?: number;
   message: string;
   error?: string;
+}
+
+export type SourceDisplayStatus =
+  | "connected"
+  | "expired"
+  | "disconnected"
+  | "unsupported";
+
+export interface GmailSourceView {
+  source: "gmail";
+  status: "connected" | "expired" | "disconnected";
+  accountEmail?: string;
+  lastSyncedAt?: string;
+  lastSyncError?: string;
+}
+
+export interface SourceEntryView {
+  source: SourcePlatform;
+  label: string;
+  connectable: boolean;
+  status: SourceDisplayStatus;
+  accountEmail?: string;
+  lastSyncedAt?: string;
+  lastSyncError?: string;
+  quickPasteHref?: string;
+}
+
+export interface SourcesView {
+  userId: string;
+  gmail: GmailSourceView;
+  sources: SourceEntryView[];
+  filteredCount: number;
+}
+
+export interface DisconnectSourceResult {
+  ok: boolean;
+  source: SourcePlatform;
+  disconnected: boolean;
+  revokedAtProvider: boolean;
+  error?: string;
+}
+
+export type LiveSubjectsStatus =
+  | "loaded"
+  | "not_applicable"
+  | "disconnected"
+  | "expired"
+  | "unavailable";
+
+export interface FilteredNoticeViewItem {
+  id: string;
+  noticeKey: string;
+  source: SourcePlatform;
+  viaQuickPaste: boolean;
+  sentAt: string;
+  reason: FilteredReason;
+  reasonLabel: string;
+  liveSubject?: string;
+  webUrl?: string;
+}
+
+export interface FilteredNoticesView {
+  userId: string;
+  items: FilteredNoticeViewItem[];
+  gmailStatus: "connected" | "expired" | "disconnected";
+  liveSubjectsStatus: LiveSubjectsStatus;
+  liveSubjectsError?: string;
 }
 
 export interface CoreConfig {

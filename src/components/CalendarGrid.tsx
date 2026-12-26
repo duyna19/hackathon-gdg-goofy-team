@@ -6,7 +6,7 @@ import {
   getVietnamShortWeekdayFromDateString,
   parseTimeToMinutes,
 } from "@/core/time";
-import type { ScheduleItemView } from "@/core/types";
+import type { ConflictRef, ScheduleItemView } from "@/core/types";
 
 const DEFAULT_START_HOUR = 7;
 const DEFAULT_END_HOUR = 22;
@@ -48,6 +48,7 @@ interface PositionedEventBlock {
   missingEndTime: boolean;
   location?: string;
   hasConflict: boolean;
+  conflicts: ConflictRef[];
   isSelected: boolean;
 }
 
@@ -235,6 +236,7 @@ function buildCalendarProjections(
           missingEndTime,
           location: item.location,
           hasConflict: false,
+          conflicts: [],
           isSelected: selectedDraftId === item.id,
         });
       } else if (pendingLocationOnly && pending) {
@@ -251,6 +253,7 @@ function buildCalendarProjections(
           missingEndTime,
           location: pending.location,
           hasConflict: item.conflicts.length > 0,
+          conflicts: item.conflicts,
           isSelected: selectedDraftId === item.id,
         });
       } else {
@@ -261,6 +264,9 @@ function buildCalendarProjections(
             : item.isPast
               ? "official_past"
               : "official_active";
+
+        const isOldSlot = variant === "official_old_slot";
+        const slotConflicts = isOldSlot ? [] : item.conflicts;
 
         events.push({
           key: `official:${item.id}`,
@@ -278,7 +284,8 @@ function buildCalendarProjections(
           endMin,
           missingEndTime,
           location: item.location,
-          hasConflict: pendingChangesDateTime ? false : item.conflicts.length > 0,
+          hasConflict: slotConflicts.length > 0,
+          conflicts: slotConflicts,
           isSelected: false,
         });
       }
@@ -310,6 +317,7 @@ function buildCalendarProjections(
           missingEndTime,
           location: newLoc,
           hasConflict: item.conflicts.length > 0,
+          conflicts: item.conflicts,
           isSelected: selectedDraftId === item.id,
         });
       }
@@ -358,6 +366,7 @@ function buildCalendarProjections(
         missingEndTime,
         location: item.location,
         hasConflict: item.conflicts.length > 0,
+        conflicts: item.conflicts,
         isSelected: selectedDraftId === item.id,
       });
     }
@@ -768,12 +777,15 @@ export function CalendarGrid({
                         blockClasses =
                           "border border-(--do)/40 bg-(--ban) text-(--chi)";
                       } else if (block.variant === "official_past") {
-                        blockClasses =
-                          "border border-(--ke) bg-(--qua) text-(--chu)";
+                        blockClasses = `border border-(--ke) bg-(--qua) text-(--chu) ${
+                          block.hasConflict
+                            ? "border-l-4 border-l-(--do)"
+                            : ""
+                        }`;
                       } else {
                         blockClasses = `bg-(--muc) text-white ${
                           block.hasConflict
-                            ? "border-l-4 border-l-(--do)"
+                            ? "border-l-4 border-l-(--do) ring-1 ring-inset ring-(--do)/60"
                             : ""
                         }`;
                       }
@@ -802,6 +814,15 @@ export function CalendarGrid({
                         block.variant === "update_cancel" ||
                         (block.variant === "draft" && block.item.isCancelled);
 
+                      const conflictSummaryTooltip = block.hasConflict
+                        ? ` · Xung đột với ${block.conflicts
+                            .map((c) => `${c.title} (${c.timeRange})`)
+                            .join(", ")}`
+                        : "";
+
+                      const horizontalPaddingClass =
+                        block.colCount > 1 ? "px-1.5" : "px-2";
+
                       return (
                         <button
                           key={block.key}
@@ -821,12 +842,12 @@ export function CalendarGrid({
                             block.missingEndTime
                               ? " — Chưa rõ giờ kết thúc"
                               : ""
-                          }${block.location ? ` · ${block.location}` : ""})`}
-                          className={`group absolute overflow-hidden rounded-md px-2 py-1 text-left shadow-[0_0_0_1.5px_var(--giay)] transition-opacity hover:opacity-95 ${blockClasses} ${missingEndCue}`}
+                          }${block.location ? ` · ${block.location}` : ""}${conflictSummaryTooltip})`}
+                          className={`group absolute overflow-hidden rounded-md ${horizontalPaddingClass} py-1 text-left shadow-[0_0_0_1.5px_var(--giay)] transition-opacity hover:opacity-95 ${blockClasses} ${missingEndCue}`}
                         >
-                          <div className="flex items-start justify-between gap-1">
+                          <div className="flex min-w-0 items-start justify-between gap-1">
                             <span
-                              className={`truncate text-xs font-bold leading-tight ${
+                              className={`min-w-0 truncate text-xs font-bold leading-tight ${
                                 block.variant === "official_cancelled" ||
                                 block.variant === "update_cancel" ||
                                 (block.variant === "draft" &&
@@ -837,19 +858,30 @@ export function CalendarGrid({
                             >
                               {block.item.title}
                             </span>
-                            {pillLabel ? (
-                              <span
-                                className={`shrink-0 rounded px-1 py-0.5 text-[9px] font-bold ${
-                                  isRedPill
-                                    ? "bg-(--do-nhat) text-(--do)"
-                                    : block.variant === "official_old_slot"
-                                      ? "bg-(--ban) text-(--chi)"
-                                      : "bg-(--giay)/80 text-(--vien-nhap)"
-                                }`}
-                              >
-                                {pillLabel}
-                              </span>
-                            ) : null}
+                            <div className="flex shrink-0 items-center gap-0.5">
+                              {block.hasConflict ? (
+                                <span
+                                  aria-label="Xung đột"
+                                  className="rounded bg-(--do) px-1 py-0.5 text-[9px] font-bold leading-none text-white"
+                                >
+                                  Xung đột
+                                </span>
+                              ) : null}
+                              {pillLabel &&
+                              !(block.variant === "draft" && block.hasConflict && !block.item.isCancelled) ? (
+                                <span
+                                  className={`rounded px-1 py-0.5 text-[9px] font-bold leading-none ${
+                                    isRedPill
+                                      ? "bg-(--do-nhat) text-(--do)"
+                                      : block.variant === "official_old_slot"
+                                        ? "bg-(--ban) text-(--chi)"
+                                        : "bg-(--giay)/80 text-(--vien-nhap)"
+                                  }`}
+                                >
+                                  {pillLabel}
+                                </span>
+                              ) : null}
+                            </div>
                           </div>
 
                           <p
@@ -860,7 +892,17 @@ export function CalendarGrid({
                               : timeText}
                           </p>
 
-                          {block.missingEndTime ? (
+                          {block.hasConflict && heightPx >= 52 ? (
+                            <p
+                              className={`mt-0.5 truncate text-[10px] font-semibold leading-tight ${
+                                block.variant === "official_active"
+                                  ? "text-(--do-nhat)"
+                                  : "text-(--do)"
+                              }`}
+                            >
+                              Xung đột: {block.conflicts[0].title}
+                            </p>
+                          ) : block.missingEndTime ? (
                             <p
                               className={`mt-0.5 truncate text-[10px] font-semibold italic leading-tight ${
                                 block.variant === "official_active"

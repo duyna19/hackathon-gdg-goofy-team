@@ -1257,4 +1257,175 @@ describe("UniFlowCore updates and cancellations (Ticket #12)", () => {
     expect(afterReinstate.officialItems[0].isCancelled).toBe(false);
     expect(afterReinstate.officialItems[0].isNew).toBe(false);
   });
+
+  it("evaluates conflicts on pendingUpdate at the proposed new time (excluding itself) and clears conflicts when cancellation is approved (#10 + #12)", async () => {
+    const { core, aiReader } = createHarness();
+    const user = await core.startDemoSession();
+
+    // 1. Approved Event A: 08:00-10:00 on 2027-01-08
+    aiReader.setHandler(({ notices }) => ({
+      results: [
+        {
+          externalId: notices[0].externalId,
+          hasSchedule: true,
+          items: [
+            {
+              kind: "event",
+              title: "Mạng máy tính",
+              date: "2027-01-08",
+              startTime: "08:00",
+              endTime: "10:00",
+              location: "Phòng A101",
+              quote: "Mạng máy tính 08:00-10:00 ngày 8/1.",
+            },
+          ],
+        },
+      ],
+    }));
+    const evA = await core.ingestQuickPaste(user.id, {
+      source: "teams",
+      text: "Mạng máy tính 08:00-10:00 ngày 8/1.",
+      sentAt: "2027-01-05T01:00:00.000Z",
+    });
+    const evAId = evA.createdItems[0].id;
+    await core.approveItem(user.id, evAId);
+
+    // 2. Approved Event B: 14:00-16:00 on 2027-01-08 (no conflict initially)
+    aiReader.setHandler(({ notices }) => ({
+      results: [
+        {
+          externalId: notices[0].externalId,
+          hasSchedule: true,
+          items: [
+            {
+              kind: "event",
+              title: "Cơ sở dữ liệu",
+              date: "2027-01-08",
+              startTime: "14:00",
+              endTime: "16:00",
+              location: "Phòng B202",
+              quote: "Cơ sở dữ liệu 14:00-16:00 ngày 8/1.",
+            },
+          ],
+        },
+      ],
+    }));
+    const evB = await core.ingestQuickPaste(user.id, {
+      source: "teams",
+      text: "Cơ sở dữ liệu 14:00-16:00 ngày 8/1.",
+      sentAt: "2027-01-05T01:05:00.000Z",
+    });
+    const evBId = evB.createdItems[0].id;
+    await core.approveItem(user.id, evBId);
+
+    // 3. PendingUpdate shifts Event A to 09:00-11:00 (overlaps its OWN old slot 08:00-10:00) -> NO self-conflict!
+    aiReader.setHandler(({ notices }) => ({
+      results: [
+        {
+          externalId: notices[0].externalId,
+          hasSchedule: true,
+          items: [
+            {
+              kind: "event",
+              title: "Mạng máy tính",
+              date: "2027-01-08",
+              startTime: "09:00",
+              endTime: "11:00",
+              quote: "Dời Mạng máy tính sang 09:00-11:00 ngày 8/1.",
+              matchedItemId: evAId,
+            },
+          ],
+        },
+      ],
+    }));
+    await core.ingestQuickPaste(user.id, {
+      source: "outlook",
+      text: "Dời Mạng máy tính sang 09:00-11:00 ngày 8/1.",
+      sentAt: "2027-01-05T02:00:00.000Z",
+    });
+
+    const viewSelfShift = await core.getScheduleView(user.id);
+    const evASelfShift = viewSelfShift.draftItems.find((i) => i.id === evAId)!;
+    expect(evASelfShift.conflicts).toEqual([]);
+
+    // 4. Newer PendingUpdate shifts Event A to 15:00-17:00 -> CONFLICTS with Event B (14:00-16:00)!
+    aiReader.setHandler(({ notices }) => ({
+      results: [
+        {
+          externalId: notices[0].externalId,
+          hasSchedule: true,
+          items: [
+            {
+              kind: "event",
+              title: "Mạng máy tính",
+              date: "2027-01-08",
+              startTime: "15:00",
+              endTime: "17:00",
+              quote: "Đổi lại Mạng máy tính sang 15:00-17:00 ngày 8/1.",
+              matchedItemId: evAId,
+            },
+          ],
+        },
+      ],
+    }));
+    await core.ingestQuickPaste(user.id, {
+      source: "outlook",
+      text: "Đổi lại Mạng máy tính sang 15:00-17:00 ngày 8/1.",
+      sentAt: "2027-01-05T03:00:00.000Z",
+    });
+
+    const viewConflict = await core.getScheduleView(user.id);
+    const evAConflict = viewConflict.draftItems.find((i) => i.id === evAId)!;
+    const evBConflict = viewConflict.officialItems.find((i) => i.id === evBId)!;
+    expect(evAConflict.conflicts).toHaveLength(1);
+    expect(evAConflict.conflicts[0].itemId).toBe(evBId);
+    expect(evBConflict.conflicts).toHaveLength(1);
+    expect(evBConflict.conflicts[0].itemId).toBe(evAId);
+
+    // 5. Approve Event A's conflicting update -> both remain conflicting on official schedule
+    const approveConflict = await core.approveItem(user.id, evAId);
+    expect(approveConflict.ok).toBe(true);
+    if (approveConflict.ok) {
+      expect(approveConflict.item.conflicts).toHaveLength(1);
+      expect(approveConflict.item.conflicts[0].itemId).toBe(evBId);
+    }
+
+    // 6. Cancellation arrives for Event A -> student approves cancellation -> conflicts CLEARED on BOTH A and B!
+    aiReader.setHandler(({ notices }) => ({
+      results: [
+        {
+          externalId: notices[0].externalId,
+          hasSchedule: true,
+          items: [
+            {
+              kind: "event",
+              title: "Mạng máy tính",
+              isCancelled: true,
+              quote: "Hủy buổi Mạng máy tính chiều 8/1.",
+              matchedItemId: evAId,
+            },
+          ],
+        },
+      ],
+    }));
+    await core.ingestQuickPaste(user.id, {
+      source: "teams",
+      text: "Hủy buổi Mạng máy tính chiều 8/1.",
+      sentAt: "2027-01-05T04:00:00.000Z",
+    });
+
+    const approveCancel = await core.approveItem(user.id, evAId);
+    expect(approveCancel.ok).toBe(true);
+    if (approveCancel.ok) {
+      expect(approveCancel.item.isCancelled).toBe(true);
+      expect(approveCancel.item.conflicts).toEqual([]);
+    }
+
+    const viewAfterCancel = await core.getScheduleView(user.id);
+    const evAFinal = viewAfterCancel.officialItems.find((i) => i.id === evAId)!;
+    const evBFinal = viewAfterCancel.officialItems.find((i) => i.id === evBId)!;
+    expect(evAFinal.isCancelled).toBe(true);
+    expect(evAFinal.conflicts).toEqual([]);
+    expect(evBFinal.conflicts).toEqual([]);
+  });
 });
