@@ -330,8 +330,41 @@ export function CalendarShell({
     </>
   );
 
+  const expiredBanner =
+    gmailConnection?.status === "expired" ? (
+      <div
+        role="alert"
+        className="flex flex-wrap items-center justify-between gap-2 border-b border-(--do)/30 bg-(--do-nhat) px-4 py-2.5 text-xs text-(--do) md:px-6"
+      >
+        <p className="min-w-0 flex-1 leading-relaxed">
+          <strong className="font-bold">Kết nối Gmail đã hết hạn</strong> (
+          {gmailConnection.accountEmail}) — lịch đã có vẫn được giữ nguyên,
+          nhưng app đang tạm ngừng đọc thông báo mới.
+        </p>
+        <div className="flex shrink-0 items-center gap-2">
+          <a
+            href="/api/auth/gmail/start"
+            className="rounded-full bg-(--do) px-3.5 py-1 text-xs font-semibold text-white transition-opacity hover:opacity-90"
+          >
+            Kết nối lại
+          </a>
+          <Link
+            href="/nguon"
+            className="rounded-full border border-(--do)/40 bg-(--giay) px-3 py-1 text-xs font-semibold text-(--do) hover:bg-(--ban)"
+          >
+            Nguồn
+          </Link>
+        </div>
+      </div>
+    ) : null;
+
   return (
-    <AppShell title="Lịch" isDemo={isDemo} headerRight={headerRight}>
+    <AppShell
+      title="Lịch"
+      isDemo={isDemo}
+      headerRight={headerRight}
+      topBanner={expiredBanner}
+    >
       {/* Center Region — Variant D Week / Day Calendar */}
       <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-(--giay)">
         {/* Sub-header: Period title + Mobile "Chờ duyệt" + Prev/Today/Next + Week/Day switch */}
