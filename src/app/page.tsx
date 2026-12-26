@@ -41,6 +41,8 @@ export default async function HomePage({
       weekLabel={formatVietnamWeekLabel(weekStart, weekEnd)}
       weekSummary={scheduleView.weekSummary}
       draftItems={scheduleView.draftItems}
+      officialItems={scheduleView.officialItems}
+      ignoredItems={scheduleView.ignoredItems}
       connections={scheduleView.connections}
       isDemo={session.isDemo}
       health={health}

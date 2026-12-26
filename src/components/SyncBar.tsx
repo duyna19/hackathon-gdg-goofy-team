@@ -3,10 +3,11 @@
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { formatVietnamTimestamp } from "@/core/time";
-import type { PublicConnectionSummary } from "@/core/types";
+import type { PublicConnectionSummary, ScheduleView } from "@/core/types";
 
 export interface SyncBarProps {
   connection?: PublicConnectionSummary;
+  onScheduleUpdated?: (nextView: ScheduleView) => void;
 }
 
 type SyncUiState =
@@ -25,9 +26,10 @@ interface SyncApiResponse {
     filtered: number;
   };
   error?: string;
+  scheduleView?: ScheduleView;
 }
 
-export function SyncBar({ connection }: SyncBarProps) {
+export function SyncBar({ connection, onScheduleUpdated }: SyncBarProps) {
   const router = useRouter();
   const [syncState, setSyncState] = useState<SyncUiState>({ phase: "idle" });
   const [lastSyncedAt, setLastSyncedAt] = useState<string | undefined>(
@@ -64,6 +66,9 @@ export function SyncBar({ connection }: SyncBarProps) {
       }
       if (data?.connectionStatus) {
         setConnStatus(data.connectionStatus);
+      }
+      if (data?.scheduleView && onScheduleUpdated) {
+        onScheduleUpdated(data.scheduleView);
       }
 
       if (!res.ok || data?.status === "error") {

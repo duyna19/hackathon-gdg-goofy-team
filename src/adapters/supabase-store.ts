@@ -6,6 +6,7 @@ import type {
   ConnectionStatus,
   DismissedUpdateSignature,
   FieldTimestamp,
+  FieldTimestampKey,
   FilteredNoticeRecord,
   FilteredReason,
   PendingUpdate,
@@ -18,7 +19,6 @@ import type {
   ScheduleStatus,
   SourcePlatform,
   SplitBlock,
-  TrackableField,
   UserRecord,
 } from "@/core/types";
 
@@ -64,7 +64,7 @@ interface DbScheduleItemRow {
   draft_change_note: string | null;
   review_reasons: ReviewReason[] | null;
   citations: Citation[] | null;
-  field_timestamps: Partial<Record<TrackableField, FieldTimestamp>> | null;
+  field_timestamps: Partial<Record<FieldTimestampKey, FieldTimestamp>> | null;
   pending_update: PendingUpdate | null;
   dismissed_updates: DismissedUpdateSignature[] | null;
   created_at: string;
