@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useState, type FormEvent } from "react";
+import { formatScheduleDisplayTime } from "@/core/rules";
 import { formatVietnamTimestamp } from "@/core/time";
 import type {
   EditScheduleItemPatch,
@@ -126,6 +127,41 @@ function ChevronIcon({ open }: { open: boolean }) {
   );
 }
 
+function getPendingUpdateComparison(item: ScheduleItemView) {
+  const pending = item.pendingUpdate;
+  if (!pending) return null;
+
+  const isCancellation = pending.isCancelled === true;
+  const oldTime = formatScheduleDisplayTime({
+    kind: item.kind,
+    date: item.date,
+    startTime: item.startTime,
+    endTime: item.endTime,
+  });
+  const newTime = formatScheduleDisplayTime({
+    kind: item.kind,
+    date: pending.date ?? item.date,
+    startTime: pending.startTime ?? item.startTime,
+    endTime: pending.endTime ?? item.endTime,
+  });
+  const timeChanged =
+    pending.date !== undefined ||
+    pending.startTime !== undefined ||
+    pending.endTime !== undefined;
+  const locationChanged = pending.location !== undefined;
+
+  return {
+    isCancellation,
+    oldTime,
+    newTime,
+    timeChanged,
+    oldLocation: item.location,
+    newLocation: pending.location,
+    locationChanged,
+    summaryNote: pending.summaryNote,
+  };
+}
+
 function DraftRow({
   item,
   busy,
@@ -137,13 +173,31 @@ function DraftRow({
   onSelect: () => void;
   onQuickApprove: () => void;
 }) {
+  const isPendingUpdate = item.status === "approved" && Boolean(item.pendingUpdate);
+  const updateComparison = isPendingUpdate
+    ? getPendingUpdateComparison(item)
+    : null;
+  const isCancel =
+    (isPendingUpdate && updateComparison?.isCancellation) ||
+    (!isPendingUpdate && item.isCancelled);
+
   const approveDisabled = !item.canApprove || busy;
   const approveTitle = item.canApprove
-    ? "Duyệt nhanh vào Lịch chính thức"
+    ? isPendingUpdate
+      ? isCancel
+        ? "Duyệt báo hủy"
+        : "Duyệt thay đổi vào Lịch chính thức"
+      : "Duyệt nhanh vào Lịch chính thức"
     : item.missingReason ?? "Còn thiếu thông tin bắt buộc trước khi duyệt.";
 
+  const rowBorderClass = isCancel
+    ? "border-(--do)"
+    : "border-(--vien-nhap)";
+
   return (
-    <li className="flex items-stretch overflow-hidden rounded-lg border border-dashed border-(--vien-nhap) bg-(--giay) transition-colors hover:bg-(--nhap)/20">
+    <li
+      className={`flex items-stretch overflow-hidden rounded-lg border border-dashed ${rowBorderClass} bg-(--giay) transition-colors hover:bg-(--nhap)/20`}
+    >
       <button
         type="button"
         disabled={approveDisabled}
@@ -151,7 +205,11 @@ function DraftRow({
         title={approveTitle}
         aria-label={
           item.canApprove
-            ? `Duyệt ${item.title}`
+            ? isPendingUpdate
+              ? isCancel
+                ? `Duyệt báo hủy ${item.title}`
+                : `Duyệt thay đổi ${item.title}`
+              : `Duyệt ${item.title}`
             : `Chưa thể duyệt ${item.title}: ${approveTitle}`
         }
         className="group flex w-11 shrink-0 items-center justify-center border-r border-dashed border-(--ke) disabled:cursor-not-allowed"
@@ -159,7 +217,9 @@ function DraftRow({
         <span
           className={`flex h-6 w-6 items-center justify-center rounded-full border-2 transition-colors ${
             item.canApprove
-              ? "border-(--vien-nhap) text-transparent group-enabled:group-hover:border-(--muc) group-enabled:group-hover:bg-(--muc) group-enabled:group-hover:text-white"
+              ? isCancel
+                ? "border-(--do) text-transparent group-enabled:group-hover:border-(--do) group-enabled:group-hover:bg-(--do) group-enabled:group-hover:text-white"
+                : "border-(--vien-nhap) text-transparent group-enabled:group-hover:border-(--muc) group-enabled:group-hover:bg-(--muc) group-enabled:group-hover:text-white"
               : "border-dashed border-(--vien-nhap) text-(--vien-nhap)/70 opacity-65"
           }`}
         >
@@ -177,7 +237,11 @@ function DraftRow({
         className="group min-w-0 flex-1 px-3 py-2.5 text-left"
       >
         <div className="flex flex-wrap items-center gap-1.5">
-          <span className="text-sm font-semibold text-(--chu) group-hover:text-(--muc)">
+          <span
+            className={`text-sm font-semibold text-(--chu) group-hover:text-(--muc) ${
+              isCancel ? "line-through opacity-80" : ""
+            }`}
+          >
             {item.title}
           </span>
           {item.isNew ? (
@@ -187,12 +251,81 @@ function DraftRow({
           ) : null}
         </div>
 
-        <p className="mt-0.5 text-xs font-medium text-(--chi)">
-          {item.displayTime}
-          {item.location ? ` · ${item.location}` : ""}
-        </p>
+        {isPendingUpdate && updateComparison ? (
+          updateComparison.isCancellation ? (
+            <p className="mt-0.5 text-xs font-medium text-(--do)">
+              Báo hủy ·{" "}
+              <span className="text-(--chi) line-through">
+                {updateComparison.oldTime}
+              </span>
+            </p>
+          ) : (
+            <div className="mt-0.5 space-y-0.5 text-xs">
+              {updateComparison.timeChanged ? (
+                <p className="font-medium text-(--chu)">
+                  <span className="text-(--chi) line-through">
+                    {updateComparison.oldTime}
+                  </span>{" "}
+                  <span aria-hidden="true" className="text-(--chi)">
+                    →
+                  </span>{" "}
+                  <span className="font-semibold text-(--muc)">
+                    {updateComparison.newTime}
+                  </span>
+                </p>
+              ) : (
+                <p className="font-medium text-(--chi)">
+                  {updateComparison.oldTime}
+                </p>
+              )}
+              {updateComparison.locationChanged ? (
+                <p className="text-[11px] font-medium text-(--chu)">
+                  {updateComparison.oldLocation ? (
+                    <>
+                      <span className="text-(--chi) line-through">
+                        {updateComparison.oldLocation}
+                      </span>{" "}
+                      <span aria-hidden="true" className="text-(--chi)">
+                        →
+                      </span>{" "}
+                    </>
+                  ) : null}
+                  <span className="font-semibold text-(--muc)">
+                    {updateComparison.newLocation}
+                  </span>
+                </p>
+              ) : null}
+            </div>
+          )
+        ) : (
+          <p className="mt-0.5 text-xs font-medium text-(--chi)">
+            {item.isCancelled ? "Báo hủy · " : ""}
+            {item.displayTime}
+            {item.location ? ` · ${item.location}` : ""}
+          </p>
+        )}
 
         <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+          {isPendingUpdate ? (
+            isCancel ? (
+              <span className="rounded-full bg-(--do-nhat) px-2 py-0.5 text-[10px] font-bold text-(--do)">
+                Báo hủy
+              </span>
+            ) : (
+              <span className="rounded-full bg-(--muc-nhat) px-2 py-0.5 text-[10px] font-bold text-(--muc)">
+                Bản cập nhật
+              </span>
+            )
+          ) : item.isCancelled ? (
+            <span className="rounded-full bg-(--do-nhat) px-2 py-0.5 text-[10px] font-bold text-(--do)">
+              Báo hủy
+            </span>
+          ) : item.draftChangeNote ? (
+            <span className="rounded-full bg-(--da) px-2 py-0.5 text-[10px] font-bold text-(--vien-nhap)">
+              {item.draftChangeNote}
+            </span>
+          ) : null}
+
           <span className="rounded-full bg-(--ban) px-2 py-0.5 text-[10px] font-semibold text-(--chi)">
             AI đề xuất
           </span>
@@ -210,7 +343,7 @@ function DraftRow({
             <span className="text-[11px] font-semibold text-(--vien-nhap)">
               {item.missingReason}
             </span>
-          ) : item.needsReview ? (
+          ) : item.needsReview && !isPendingUpdate ? (
             <span className="text-[11px] font-semibold text-(--vien-nhap)">
               Cần xem lại
             </span>
@@ -475,7 +608,20 @@ function DraftDetail({
   onSplitCitation: (citationId: string) => void;
 }) {
   const [isEditing, setIsEditing] = useState(false);
-  const kindLabel = item.kind === "deadline" ? "Deadline mới" : "Sự kiện mới";
+  const isPendingUpdate =
+    item.status === "approved" && Boolean(item.pendingUpdate);
+  const updateComparison = isPendingUpdate
+    ? getPendingUpdateComparison(item)
+    : null;
+  const isCancelUpdate = Boolean(updateComparison?.isCancellation);
+
+  const kindLabel = isPendingUpdate
+    ? isCancelUpdate
+      ? "Báo hủy"
+      : "Bản cập nhật"
+    : item.kind === "deadline"
+      ? "Deadline mới"
+      : "Sự kiện mới";
 
   const editButtonLabel = !item.canApprove
     ? item.missingFields.includes("date") &&
@@ -483,6 +629,14 @@ function DraftDetail({
       ? "Chọn ngày"
       : "Điền phần thiếu"
     : "Sửa";
+
+  const approveButtonLabel = isPendingUpdate
+    ? isCancelUpdate
+      ? "Duyệt báo hủy"
+      : "Duyệt thay đổi"
+    : item.isCancelled
+      ? "Duyệt báo hủy"
+      : "Duyệt";
 
   return (
     <div className="flex flex-col gap-3">
@@ -494,17 +648,48 @@ function DraftDetail({
         ← Tất cả việc chờ duyệt
       </button>
 
-      <article className="rounded-lg border border-(--ke) bg-(--giay) p-4">
+      <article
+        className={`rounded-lg border ${
+          isCancelUpdate || item.isCancelled
+            ? "border-(--do)/60"
+            : "border-(--ke)"
+        } bg-(--giay) p-4`}
+      >
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="text-xs font-semibold text-(--chi)">
-            {kindLabel}, AI đề xuất
-          </span>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {isPendingUpdate ? (
+              <span
+                className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+                  isCancelUpdate
+                    ? "bg-(--do-nhat) text-(--do)"
+                    : "bg-(--muc-nhat) text-(--muc)"
+                }`}
+              >
+                {kindLabel}
+              </span>
+            ) : item.isCancelled ? (
+              <span className="rounded-full bg-(--do-nhat) px-2.5 py-0.5 text-[11px] font-bold text-(--do)">
+                Báo hủy
+              </span>
+            ) : item.draftChangeNote ? (
+              <span className="rounded-full bg-(--da) px-2.5 py-0.5 text-[11px] font-bold text-(--vien-nhap)">
+                {item.draftChangeNote}
+              </span>
+            ) : null}
+            <span className="text-xs font-semibold text-(--chi)">
+              {isPendingUpdate ? "AI đề xuất" : `${kindLabel}, AI đề xuất`}
+            </span>
+          </div>
           <span className="rounded-full bg-(--ban) px-2.5 py-0.5 text-[11px] font-semibold text-(--chu)">
             {PRIORITY_LABELS[item.priority]}
           </span>
         </div>
 
-        <h3 className="mt-2 text-lg font-bold leading-snug text-(--chu)">
+        <h3
+          className={`mt-2 text-lg font-bold leading-snug text-(--chu) ${
+            isCancelUpdate || item.isCancelled ? "line-through opacity-80" : ""
+          }`}
+        >
           {item.title}
         </h3>
 
@@ -529,30 +714,111 @@ function DraftDetail({
               </p>
             ) : null}
 
-            <dl className="mt-3 space-y-2 border-t border-(--ke) pt-3 text-sm">
-              <div className="flex items-start justify-between gap-3">
-                <dt className="text-xs text-(--chi)">Thời gian</dt>
-                <dd className="text-right font-semibold text-(--chu)">
-                  {item.displayTime}
-                </dd>
+            {/* Pending Update / Cancellation Old -> New Comparison Block */}
+            {isPendingUpdate && updateComparison ? (
+              <div className="mt-3 space-y-2.5 border-t border-(--ke) pt-3 text-sm">
+                {updateComparison.isCancellation ? (
+                  <div
+                    role="status"
+                    className="rounded-lg border border-(--do)/40 bg-(--do-nhat) p-3 text-xs"
+                  >
+                    <p className="font-bold text-(--do)">Báo hủy sự kiện</p>
+                    <p className="mt-1 text-(--chi) line-through">
+                      {updateComparison.oldTime}
+                      {updateComparison.oldLocation
+                        ? ` · ${updateComparison.oldLocation}`
+                        : ""}
+                    </p>
+                    <p className="mt-1 font-semibold text-(--do)">
+                      Không diễn ra — sau khi duyệt sẽ giữ gạch ngang với nhãn
+                      “đã hủy” trên Lịch chính thức.
+                    </p>
+                  </div>
+                ) : (
+                  <dl className="space-y-2.5">
+                    {/* Time row (old -> new if changed, else official time) */}
+                    <div className="flex items-start justify-between gap-3">
+                      <dt className="text-xs text-(--chi)">Thời gian</dt>
+                      <dd className="text-right">
+                        {updateComparison.timeChanged ? (
+                          <div className="flex flex-col items-end">
+                            <span className="text-xs text-(--chi) line-through">
+                              {updateComparison.oldTime}
+                            </span>
+                            <span className="text-sm font-bold text-(--muc)">
+                              → {updateComparison.newTime}
+                            </span>
+                          </div>
+                        ) : (
+                          <span className="font-semibold text-(--chu)">
+                            {updateComparison.oldTime}
+                          </span>
+                        )}
+                      </dd>
+                    </div>
+
+                    {/* Location row (old -> new if changed, else official location if present) */}
+                    {updateComparison.locationChanged ||
+                    updateComparison.oldLocation ? (
+                      <div className="flex items-start justify-between gap-3">
+                        <dt className="text-xs text-(--chi)">Địa điểm</dt>
+                        <dd className="text-right">
+                          {updateComparison.locationChanged ? (
+                            <div className="flex flex-col items-end">
+                              <span className="text-xs text-(--chi) line-through">
+                                {updateComparison.oldLocation ?? "Chưa rõ"}
+                              </span>
+                              <span className="text-sm font-bold text-(--muc)">
+                                → {updateComparison.newLocation}
+                              </span>
+                            </div>
+                          ) : (
+                            <span className="font-medium text-(--chu)">
+                              {updateComparison.oldLocation}
+                            </span>
+                          )}
+                        </dd>
+                      </div>
+                    ) : null}
+                  </dl>
+                )}
+
+                <p className="text-[11px] leading-relaxed text-(--chi)">
+                  Lịch chính thức vẫn giữ nguyên cho đến khi bạn duyệt. Chỉ các
+                  trường thay đổi trong bản cập nhật này sẽ được áp dụng.
+                </p>
               </div>
-              {item.location ? (
+            ) : (
+              <dl className="mt-3 space-y-2 border-t border-(--ke) pt-3 text-sm">
+                {item.isCancelled ? (
+                  <div className="rounded-lg border border-(--do)/40 bg-(--do-nhat) p-2.5 text-xs font-semibold text-(--do)">
+                    Thông báo mới đã báo hủy mục lịch nháp này.
+                  </div>
+                ) : null}
                 <div className="flex items-start justify-between gap-3">
-                  <dt className="text-xs text-(--chi)">Địa điểm</dt>
-                  <dd className="text-right font-medium text-(--chu)">
-                    {item.location}
+                  <dt className="text-xs text-(--chi)">Thời gian</dt>
+                  <dd className="text-right font-semibold text-(--chu)">
+                    {item.displayTime}
                   </dd>
                 </div>
-              ) : null}
-              {item.isRecurring ? (
-                <div className="flex items-start justify-between gap-3">
-                  <dt className="text-xs text-(--chi)">Chu kỳ</dt>
-                  <dd className="text-right font-semibold text-(--vien-nhap)">
-                    Lịch lặp (chỉ sự kiện sắp tới gần nhất)
-                  </dd>
-                </div>
-              ) : null}
-            </dl>
+                {item.location ? (
+                  <div className="flex items-start justify-between gap-3">
+                    <dt className="text-xs text-(--chi)">Địa điểm</dt>
+                    <dd className="text-right font-medium text-(--chu)">
+                      {item.location}
+                    </dd>
+                  </div>
+                ) : null}
+                {item.isRecurring ? (
+                  <div className="flex items-start justify-between gap-3">
+                    <dt className="text-xs text-(--chi)">Chu kỳ</dt>
+                    <dd className="text-right font-semibold text-(--vien-nhap)">
+                      Lịch lặp (chỉ sự kiện sắp tới gần nhất)
+                    </dd>
+                  </div>
+                ) : null}
+              </dl>
+            )}
 
             {!item.canApprove && item.missingReason ? (
               <div
@@ -567,7 +833,7 @@ function DraftDetail({
               </div>
             ) : null}
 
-            {item.needsReview && item.reviewReasons.length > 0 ? (
+            {!isPendingUpdate && item.needsReview && item.reviewReasons.length > 0 ? (
               <div className="mt-3 rounded-lg bg-(--da) p-3 text-xs text-(--chu)">
                 <p className="font-bold text-(--vien-nhap)">Cần xem lại</p>
                 <ul className="mt-1.5 list-disc space-y-1 pl-4">
@@ -585,27 +851,31 @@ function DraftDetail({
                 onClick={onApprove}
                 title={
                   item.canApprove
-                    ? "Duyệt vào Lịch chính thức"
+                    ? approveButtonLabel
                     : item.missingReason
                 }
-                className="inline-flex items-center gap-1.5 rounded-full bg-(--muc) px-4 py-1.5 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-45"
+                className={`inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-45 ${
+                  isCancelUpdate ? "bg-(--do)" : "bg-(--muc)"
+                }`}
               >
                 {!item.canApprove ? (
                   <LockIcon className="h-3.5 w-3.5" />
                 ) : (
                   <CheckIcon className="h-3.5 w-3.5" />
                 )}
-                <span>{busy ? "Đang xử lý..." : "Duyệt"}</span>
+                <span>{busy ? "Đang xử lý..." : approveButtonLabel}</span>
               </button>
 
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => setIsEditing(true)}
-                className="rounded-full border border-(--muc) bg-(--giay) px-3.5 py-1.5 text-xs font-semibold text-(--muc) transition-colors hover:bg-(--muc-nhat)"
-              >
-                {editButtonLabel}
-              </button>
+              {!isPendingUpdate ? (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => setIsEditing(true)}
+                  className="rounded-full border border-(--muc) bg-(--giay) px-3.5 py-1.5 text-xs font-semibold text-(--muc) transition-colors hover:bg-(--muc-nhat)"
+                >
+                  {editButtonLabel}
+                </button>
+              ) : null}
 
               <button
                 type="button"
@@ -613,7 +883,7 @@ function DraftDetail({
                 onClick={onDismiss}
                 className="ml-auto rounded-full px-2.5 py-1.5 text-xs font-semibold text-(--chi) transition-colors hover:bg-(--ban) hover:text-(--chu)"
               >
-                Bỏ qua
+                {isPendingUpdate ? "Giữ như cũ" : "Bỏ qua"}
               </button>
             </div>
           </>
@@ -766,6 +1036,11 @@ export function DraftSidebar({
 
   async function handleApprove(itemId: string) {
     if (busyItemId) return;
+    const targetBefore = draftItems.find((i) => i.id === itemId);
+    const wasPendingUpdate =
+      targetBefore?.status === "approved" && Boolean(targetBefore.pendingUpdate);
+    const wasCancelUpdate = targetBefore?.pendingUpdate?.isCancelled === true;
+
     setBusyItemId(itemId);
     setNotice(null);
     const res = await approveItemApi(itemId);
@@ -780,7 +1055,11 @@ export function DraftSidebar({
     pickNextSelection(itemId, res.scheduleView.draftItems);
     setNotice({
       tone: "success",
-      text: `Đã duyệt “${res.item.title}” vào Lịch chính thức.`,
+      text: wasPendingUpdate
+        ? wasCancelUpdate
+          ? `Đã duyệt báo hủy “${res.item.title}”.`
+          : `Đã duyệt bản cập nhật cho “${res.item.title}”.`
+        : `Đã duyệt “${res.item.title}” vào Lịch chính thức.`,
     });
   }
 
@@ -808,6 +1087,10 @@ export function DraftSidebar({
 
   async function handleDismiss(itemId: string) {
     if (busyItemId) return;
+    const targetBefore = draftItems.find((i) => i.id === itemId);
+    const wasPendingUpdate =
+      targetBefore?.status === "approved" && Boolean(targetBefore.pendingUpdate);
+
     setBusyItemId(itemId);
     setNotice(null);
     const res = await dismissItemApi(itemId);
@@ -820,10 +1103,14 @@ export function DraftSidebar({
 
     onScheduleUpdated?.(res.scheduleView);
     pickNextSelection(itemId, res.scheduleView.draftItems);
-    setIgnoredOpen(true);
+    if (!wasPendingUpdate) {
+      setIgnoredOpen(true);
+    }
     setNotice({
       tone: "success",
-      text: `Đã bỏ qua “${res.item.title}”. Bạn có thể khôi phục trong mục Đã bỏ qua.`,
+      text: wasPendingUpdate
+        ? `Đã giữ như cũ cho “${res.item.title}”. Lịch chính thức không đổi.`
+        : `Đã bỏ qua “${res.item.title}”. Bạn có thể khôi phục trong mục Đã bỏ qua.`,
     });
   }
 

@@ -4,9 +4,12 @@ import type {
   AiBatchOutput,
   AiExtractedItem,
   Citation,
+  DismissedUpdateSignature,
   EditableScheduleField,
   EditScheduleItemPatch,
+  FieldTimestamp,
   ItemActionErrorCode,
+  PendingUpdate,
   RawNotice,
   ReviewReason,
   ScheduleItem,
@@ -370,6 +373,81 @@ export function buildItemFromExtraction(
  * (missing fields on `existing` are completions, not changes).
  * Kept modular so Ticket #12 can extend change/cancellation handling cleanly.
  */
+export function compareIsoTimestamps(a: string, b: string): number {
+  const msA = Date.parse(a);
+  const msB = Date.parse(b);
+  if (!Number.isNaN(msA) && !Number.isNaN(msB)) {
+    if (msA < msB) return -1;
+    if (msA > msB) return 1;
+    return 0;
+  }
+  return a.localeCompare(b);
+}
+
+const TRACKABLE_FIELD_ORDER: readonly TrackableField[] = [
+  "date",
+  "startTime",
+  "endTime",
+  "location",
+  "isCancelled",
+];
+
+function locationsEqual(a?: string, b?: string): boolean {
+  if (a === undefined && b === undefined) return true;
+  if (a === undefined || b === undefined) return false;
+  return (
+    normalizeWhitespace(a).toLowerCase() ===
+    normalizeWhitespace(b).toLowerCase()
+  );
+}
+
+export function buildDraftChangeNote(
+  changedFields: TrackableField[],
+  isCancelled?: boolean
+): string | undefined {
+  if (changedFields.length === 0) return undefined;
+  if (changedFields.includes("isCancelled") && isCancelled) {
+    return "Báo hủy";
+  }
+
+  const hasDate = changedFields.includes("date");
+  const hasTime =
+    changedFields.includes("startTime") || changedFields.includes("endTime");
+  const hasLocation = changedFields.includes("location");
+
+  if ((hasDate || hasTime) && hasLocation) {
+    return hasDate && !hasTime
+      ? "Đã đổi ngày và địa điểm"
+      : "Đã đổi giờ và địa điểm";
+  }
+  if (hasDate && hasTime) {
+    return "Đã đổi ngày, giờ";
+  }
+  if (hasTime) {
+    return "Đã đổi giờ";
+  }
+  if (hasDate) {
+    return "Đã đổi ngày";
+  }
+  if (hasLocation) {
+    return "Đã đổi địa điểm";
+  }
+  return undefined;
+}
+
+function inferChangedFieldsFromNote(
+  note?: string,
+  isCancelled?: boolean
+): TrackableField[] {
+  if (!note) return [];
+  if (note === "Báo hủy" || isCancelled) return ["isCancelled"];
+  const fields: TrackableField[] = [];
+  if (note.includes("ngày")) fields.push("date");
+  if (note.includes("giờ")) fields.push("startTime");
+  if (note.includes("địa điểm")) fields.push("location");
+  return fields;
+}
+
 export function detectScheduleFieldChanges(
   existing: ScheduleItem,
   extracted: AiExtractedItem
@@ -397,12 +475,14 @@ export function detectScheduleFieldChanges(
   if (
     existing.location &&
     extracted.location &&
-    normalizeWhitespace(existing.location).toLowerCase() !==
-      normalizeWhitespace(extracted.location).toLowerCase()
+    !locationsEqual(existing.location, extracted.location)
   ) {
     changed.push("location");
   }
-  if (extracted.isCancelled === true && !existing.isCancelled) {
+  if (
+    extracted.isCancelled !== undefined &&
+    extracted.isCancelled !== existing.isCancelled
+  ) {
     changed.push("isCancelled");
   }
 
@@ -442,20 +522,354 @@ export interface MergeDuplicateResult {
   citationAdded: boolean;
   filledFields: FillableDuplicateField[];
   changedFields: TrackableField[];
+  updatedForNotification: boolean;
 }
 
-function canNoticeFillField(
+function buildDismissedSignature(
+  pending: Pick<
+    PendingUpdate,
+    "date" | "startTime" | "endTime" | "location" | "isCancelled"
+  >
+): DismissedUpdateSignature {
+  return {
+    ...(pending.date !== undefined ? { date: pending.date } : {}),
+    ...(pending.startTime !== undefined ? { startTime: pending.startTime } : {}),
+    ...(pending.endTime !== undefined ? { endTime: pending.endTime } : {}),
+    ...(pending.location !== undefined
+      ? { location: normalizeWhitespace(pending.location) }
+      : {}),
+    ...(pending.isCancelled !== undefined
+      ? { isCancelled: pending.isCancelled }
+      : {}),
+  };
+}
+
+function updateSignaturesEqual(
+  a: DismissedUpdateSignature,
+  b: DismissedUpdateSignature
+): boolean {
+  return (
+    a.date === b.date &&
+    a.startTime === b.startTime &&
+    a.endTime === b.endTime &&
+    locationsEqual(a.location, b.location) &&
+    a.isCancelled === b.isCancelled
+  );
+}
+
+function isDismissedUpdate(
+  dismissed: DismissedUpdateSignature[],
+  candidate: DismissedUpdateSignature
+): boolean {
+  return dismissed.some((sig) => updateSignaturesEqual(sig, candidate));
+}
+
+function computeApprovedPendingUpdate(
   existing: ScheduleItem,
-  field: FillableDuplicateField,
+  notice: RawNotice,
+  extracted: AiExtractedItem,
+  nowIso: string
+): {
+  nextPendingUpdate: PendingUpdate | undefined;
+  nextFieldTimestamps: ScheduleItem["fieldTimestamps"];
+  changedFields: TrackableField[];
+  updatedForNotification: boolean;
+  retracted: boolean;
+} {
+  const prevPending = existing.pendingUpdate;
+  const nextOfficialTimestamps = { ...existing.fieldTimestamps };
+  const noticeKey = makeNoticeKey(notice.source, notice.externalId);
+
+  // Start from current effective candidate state (official overlaid with existing pendingUpdate)
+  const effective: {
+    date?: string;
+    startTime?: string;
+    endTime?: string;
+    location?: string;
+    isCancelled: boolean;
+  } = {
+    date: prevPending?.date ?? existing.date,
+    startTime: prevPending?.startTime ?? existing.startTime,
+    endTime: prevPending?.endTime ?? existing.endTime,
+    location: prevPending?.location ?? existing.location,
+    isCancelled:
+      prevPending?.isCancelled !== undefined
+        ? prevPending.isCancelled
+        : existing.isCancelled,
+  };
+
+  const effectiveTs: Partial<Record<TrackableField, FieldTimestamp>> = {};
+  for (const field of TRACKABLE_FIELD_ORDER) {
+    const ts =
+      prevPending?.fieldTimestamps?.[field] ?? existing.fieldTimestamps[field];
+    if (ts) {
+      effectiveTs[field] = ts;
+    }
+  }
+
+  // Per-field timestamp resolution: later-sent notice wins per field; unmentioned fields stay unchanged
+  const applyField = <K extends TrackableField>(
+    field: K,
+    incomingValue: (typeof effective)[K] | undefined
+  ) => {
+    if (incomingValue === undefined) return;
+    if (field === "endTime" && existing.kind === "deadline") return;
+    const currentTs = effectiveTs[field];
+    if (currentTs && compareIsoTimestamps(notice.sentAt, currentTs.at) <= 0) {
+      return;
+    }
+    effective[field] = incomingValue;
+    effectiveTs[field] = { at: notice.sentAt, by: "notice" };
+  };
+
+  applyField("date", extracted.date);
+  applyField("startTime", extracted.startTime);
+  applyField("endTime", extracted.endTime);
+  applyField("location", extracted.location);
+  if (extracted.isCancelled !== undefined) {
+    applyField("isCancelled", extracted.isCancelled);
+  }
+
+  // Diff effective state against official fields
+  const proposed: Partial<
+    Pick<
+      PendingUpdate,
+      "date" | "startTime" | "endTime" | "location" | "isCancelled"
+    >
+  > = {};
+  const proposedTimestamps: Partial<Record<TrackableField, FieldTimestamp>> = {};
+  const diffFields: TrackableField[] = [];
+
+  if (effective.date !== existing.date && effective.date !== undefined) {
+    proposed.date = effective.date;
+    diffFields.push("date");
+    if (effectiveTs.date) proposedTimestamps.date = effectiveTs.date;
+  } else if (
+    effectiveTs.date &&
+    (!nextOfficialTimestamps.date ||
+      compareIsoTimestamps(effectiveTs.date.at, nextOfficialTimestamps.date.at) > 0)
+  ) {
+    nextOfficialTimestamps.date = effectiveTs.date;
+  }
+
+  if (
+    effective.startTime !== existing.startTime &&
+    effective.startTime !== undefined
+  ) {
+    proposed.startTime = effective.startTime;
+    diffFields.push("startTime");
+    if (effectiveTs.startTime) {
+      proposedTimestamps.startTime = effectiveTs.startTime;
+    }
+  } else if (
+    effectiveTs.startTime &&
+    (!nextOfficialTimestamps.startTime ||
+      compareIsoTimestamps(
+        effectiveTs.startTime.at,
+        nextOfficialTimestamps.startTime.at
+      ) > 0)
+  ) {
+    nextOfficialTimestamps.startTime = effectiveTs.startTime;
+  }
+
+  if (
+    existing.kind === "event" &&
+    effective.endTime !== existing.endTime &&
+    effective.endTime !== undefined &&
+    (!effective.startTime || effective.endTime > effective.startTime)
+  ) {
+    proposed.endTime = effective.endTime;
+    diffFields.push("endTime");
+    if (effectiveTs.endTime) {
+      proposedTimestamps.endTime = effectiveTs.endTime;
+    }
+  } else if (
+    effectiveTs.endTime &&
+    (!nextOfficialTimestamps.endTime ||
+      compareIsoTimestamps(
+        effectiveTs.endTime.at,
+        nextOfficialTimestamps.endTime.at
+      ) > 0)
+  ) {
+    nextOfficialTimestamps.endTime = effectiveTs.endTime;
+  }
+
+  if (
+    effective.location !== undefined &&
+    !locationsEqual(effective.location, existing.location)
+  ) {
+    proposed.location = effective.location;
+    diffFields.push("location");
+    if (effectiveTs.location) {
+      proposedTimestamps.location = effectiveTs.location;
+    }
+  } else if (
+    effectiveTs.location &&
+    (!nextOfficialTimestamps.location ||
+      compareIsoTimestamps(
+        effectiveTs.location.at,
+        nextOfficialTimestamps.location.at
+      ) > 0)
+  ) {
+    nextOfficialTimestamps.location = effectiveTs.location;
+  }
+
+  if (effective.isCancelled !== existing.isCancelled) {
+    proposed.isCancelled = effective.isCancelled;
+    diffFields.push("isCancelled");
+    if (effectiveTs.isCancelled) {
+      proposedTimestamps.isCancelled = effectiveTs.isCancelled;
+    }
+  } else if (
+    effectiveTs.isCancelled &&
+    (!nextOfficialTimestamps.isCancelled ||
+      compareIsoTimestamps(
+        effectiveTs.isCancelled.at,
+        nextOfficialTimestamps.isCancelled.at
+      ) > 0)
+  ) {
+    nextOfficialTimestamps.isCancelled = effectiveTs.isCancelled;
+  }
+
+  // Self-retraction: if effective values now match official schedule, retract pendingUpdate!
+  if (diffFields.length === 0) {
+    return {
+      nextPendingUpdate: undefined,
+      nextFieldTimestamps: nextOfficialTimestamps,
+      changedFields: [],
+      updatedForNotification: false,
+      retracted: Boolean(prevPending),
+    };
+  }
+
+  const candidateSig = buildDismissedSignature(proposed);
+  if (isDismissedUpdate(existing.dismissedUpdates, candidateSig)) {
+    return {
+      nextPendingUpdate: prevPending,
+      nextFieldTimestamps: existing.fieldTimestamps,
+      changedFields: [],
+      updatedForNotification: false,
+      retracted: false,
+    };
+  }
+
+  const prevSig = prevPending ? buildDismissedSignature(prevPending) : undefined;
+  const didProposalChange =
+    !prevSig || !updateSignaturesEqual(prevSig, candidateSig);
+
+  const nextPendingUpdate: PendingUpdate = {
+    ...proposed,
+    changedFields: diffFields,
+    fieldTimestamps: proposedTimestamps,
+    detectedAt: didProposalChange ? nowIso : prevPending!.detectedAt,
+    sourceNoticeKey: didProposalChange ? noticeKey : prevPending!.sourceNoticeKey,
+    sourceNoticeSentAt: didProposalChange
+      ? notice.sentAt
+      : prevPending!.sourceNoticeSentAt,
+    summaryNote: buildDraftChangeNote(diffFields, proposed.isCancelled),
+  };
+
+  return {
+    nextPendingUpdate,
+    nextFieldTimestamps: nextOfficialTimestamps,
+    changedFields: diffFields,
+    updatedForNotification: didProposalChange,
+    retracted: false,
+  };
+}
+
+export function applyPendingUpdateApproval(
+  item: ScheduleItem,
+  nowIso: string
+): ScheduleItem {
+  const pending = item.pendingUpdate;
+  if (!pending) return item;
+
+  const nextFieldTimestamps = { ...item.fieldTimestamps };
+  const fallbackTs: FieldTimestamp = {
+    at: pending.sourceNoticeSentAt ?? pending.detectedAt,
+    by: "notice",
+  };
+
+  let nextDate = item.date;
+  if (pending.date !== undefined) {
+    nextDate = pending.date;
+    nextFieldTimestamps.date = pending.fieldTimestamps?.date ?? fallbackTs;
+  }
+
+  let nextStartTime = item.startTime;
+  if (pending.startTime !== undefined) {
+    nextStartTime = pending.startTime;
+    nextFieldTimestamps.startTime =
+      pending.fieldTimestamps?.startTime ?? fallbackTs;
+  }
+
+  let nextEndTime = item.endTime;
+  if (item.kind === "event" && pending.endTime !== undefined) {
+    nextEndTime = pending.endTime;
+    nextFieldTimestamps.endTime = pending.fieldTimestamps?.endTime ?? fallbackTs;
+  }
+
+  let nextLocation = item.location;
+  if (pending.location !== undefined) {
+    nextLocation = pending.location;
+    nextFieldTimestamps.location =
+      pending.fieldTimestamps?.location ?? fallbackTs;
+  }
+
+  let nextIsCancelled = item.isCancelled;
+  if (pending.isCancelled !== undefined) {
+    nextIsCancelled = pending.isCancelled;
+    nextFieldTimestamps.isCancelled =
+      pending.fieldTimestamps?.isCancelled ?? fallbackTs;
+  }
+
+  const updated: ScheduleItem = {
+    ...item,
+    date: nextDate,
+    startTime: nextStartTime,
+    endTime: nextEndTime,
+    location: nextLocation,
+    isCancelled: nextIsCancelled,
+    pendingUpdate: undefined,
+    isNew: false,
+    updatedAt: nowIso,
+    fieldTimestamps: nextFieldTimestamps,
+  };
+
+  updated.reviewReasons = recomputeReviewReasons(updated);
+  return updated;
+}
+
+export function applyPendingUpdateDismissal(
+  item: ScheduleItem,
+  nowIso: string
+): ScheduleItem {
+  const pending = item.pendingUpdate;
+  if (!pending) return item;
+
+  const sig = buildDismissedSignature(pending);
+  const nextDismissed = isDismissedUpdate(item.dismissedUpdates, sig)
+    ? item.dismissedUpdates
+    : [...item.dismissedUpdates, sig];
+
+  return {
+    ...item,
+    pendingUpdate: undefined,
+    dismissedUpdates: nextDismissed,
+    isNew: false,
+    updatedAt: nowIso,
+  };
+}
+
+function canNoticeApplyField(
+  fieldTimestamps: ScheduleItem["fieldTimestamps"],
+  field: TrackableField | "course",
   noticeSentAt: string
 ): boolean {
-  if (existing[field] !== undefined) return false;
-  const ts = existing.fieldTimestamps[field];
+  const ts = fieldTimestamps[field];
   if (!ts) return true;
-  if (ts.by === "user" && noticeSentAt <= ts.at) {
-    return false;
-  }
-  return true;
+  return compareIsoTimestamps(noticeSentAt, ts.at) > 0;
 }
 
 export function mergeDuplicateIntoItem(
@@ -470,62 +884,173 @@ export function mergeDuplicateIntoItem(
     extracted,
     contentHash
   );
-  const changedFields = detectScheduleFieldChanges(existing, extracted);
   const alreadyHasCitation = hasDuplicateCitation(existing.citations, citation);
   const nextCitations = alreadyHasCitation
     ? existing.citations
     : [...existing.citations, citation];
 
   const filledFields: FillableDuplicateField[] = [];
+  let appliedChanges: TrackableField[] = [];
   let nextCourse = existing.course;
   let nextDate = existing.date;
   let nextStartTime = existing.startTime;
   let nextEndTime = existing.endTime;
   let nextLocation = existing.location;
-  const nextFieldTimestamps = { ...existing.fieldTimestamps };
+  let nextIsCancelled = existing.isCancelled;
+  let nextIsNew = existing.isNew;
+  let nextDraftChangeNote = existing.draftChangeNote;
+  let nextRecentlyChangedFields = existing.recentlyChangedFields
+    ? [...existing.recentlyChangedFields]
+    : undefined;
+  let nextPendingUpdate = existing.pendingUpdate;
+  let nextFieldTimestamps = { ...existing.fieldTimestamps };
+  let updatedForNotification = false;
+  let retractedPendingUpdate = false;
 
-  // Complete missing fields ONLY on pending_review drafts (Ticket #11 AC)
+  // Pending review drafts: fill missing fields AND apply newer changes directly in place
   if (existing.status === "pending_review") {
-    if (extracted.course && canNoticeFillField(existing, "course", notice.sentAt)) {
+    if (
+      extracted.course &&
+      nextCourse === undefined &&
+      canNoticeApplyField(nextFieldTimestamps, "course", notice.sentAt)
+    ) {
       nextCourse = extracted.course;
       nextFieldTimestamps.course = { at: notice.sentAt, by: "notice" };
       filledFields.push("course");
     }
-    if (extracted.date && canNoticeFillField(existing, "date", notice.sentAt)) {
-      nextDate = extracted.date;
-      nextFieldTimestamps.date = { at: notice.sentAt, by: "notice" };
-      filledFields.push("date");
-    }
+
     if (
-      extracted.startTime &&
-      canNoticeFillField(existing, "startTime", notice.sentAt)
+      extracted.date !== undefined &&
+      canNoticeApplyField(nextFieldTimestamps, "date", notice.sentAt)
     ) {
-      nextStartTime = extracted.startTime;
-      nextFieldTimestamps.startTime = { at: notice.sentAt, by: "notice" };
-      filledFields.push("startTime");
+      if (nextDate === undefined) {
+        nextDate = extracted.date;
+        nextFieldTimestamps.date = { at: notice.sentAt, by: "notice" };
+        filledFields.push("date");
+      } else if (nextDate !== extracted.date) {
+        nextDate = extracted.date;
+        nextFieldTimestamps.date = { at: notice.sentAt, by: "notice" };
+        appliedChanges.push("date");
+      }
     }
+
+    if (
+      extracted.startTime !== undefined &&
+      canNoticeApplyField(nextFieldTimestamps, "startTime", notice.sentAt)
+    ) {
+      if (nextStartTime === undefined) {
+        nextStartTime = extracted.startTime;
+        nextFieldTimestamps.startTime = { at: notice.sentAt, by: "notice" };
+        filledFields.push("startTime");
+      } else if (nextStartTime !== extracted.startTime) {
+        nextStartTime = extracted.startTime;
+        nextFieldTimestamps.startTime = { at: notice.sentAt, by: "notice" };
+        appliedChanges.push("startTime");
+      }
+    }
+
     if (
       existing.kind === "event" &&
-      extracted.endTime &&
-      nextStartTime &&
-      extracted.endTime > nextStartTime &&
-      canNoticeFillField(existing, "endTime", notice.sentAt)
+      extracted.endTime !== undefined &&
+      canNoticeApplyField(nextFieldTimestamps, "endTime", notice.sentAt)
     ) {
-      nextEndTime = extracted.endTime;
-      nextFieldTimestamps.endTime = { at: notice.sentAt, by: "notice" };
-      filledFields.push("endTime");
+      const validAgainstStart =
+        !nextStartTime || extracted.endTime > nextStartTime;
+      if (validAgainstStart) {
+        if (nextEndTime === undefined) {
+          nextEndTime = extracted.endTime;
+          nextFieldTimestamps.endTime = { at: notice.sentAt, by: "notice" };
+          filledFields.push("endTime");
+        } else if (nextEndTime !== extracted.endTime) {
+          nextEndTime = extracted.endTime;
+          nextFieldTimestamps.endTime = { at: notice.sentAt, by: "notice" };
+          appliedChanges.push("endTime");
+        }
+      }
     }
+
     if (
-      extracted.location &&
-      canNoticeFillField(existing, "location", notice.sentAt)
+      existing.kind === "event" &&
+      nextStartTime &&
+      nextEndTime &&
+      nextEndTime <= nextStartTime
     ) {
-      nextLocation = extracted.location;
-      nextFieldTimestamps.location = { at: notice.sentAt, by: "notice" };
-      filledFields.push("location");
+      nextEndTime = undefined;
+      delete nextFieldTimestamps.endTime;
+    }
+
+    if (
+      extracted.location !== undefined &&
+      canNoticeApplyField(nextFieldTimestamps, "location", notice.sentAt)
+    ) {
+      if (nextLocation === undefined) {
+        nextLocation = extracted.location;
+        nextFieldTimestamps.location = { at: notice.sentAt, by: "notice" };
+        filledFields.push("location");
+      } else if (!locationsEqual(nextLocation, extracted.location)) {
+        nextLocation = extracted.location;
+        nextFieldTimestamps.location = { at: notice.sentAt, by: "notice" };
+        appliedChanges.push("location");
+      }
+    }
+
+    if (
+      extracted.isCancelled !== undefined &&
+      canNoticeApplyField(nextFieldTimestamps, "isCancelled", notice.sentAt) &&
+      extracted.isCancelled !== nextIsCancelled
+    ) {
+      nextIsCancelled = extracted.isCancelled;
+      nextFieldTimestamps.isCancelled = { at: notice.sentAt, by: "notice" };
+      appliedChanges.push("isCancelled");
+    }
+
+    if (appliedChanges.length > 0) {
+      const mergedChangeSet = new Set<TrackableField>([
+        ...(existing.recentlyChangedFields ?? []),
+        ...appliedChanges,
+      ]);
+      if (!nextIsCancelled) {
+        mergedChangeSet.delete("isCancelled");
+      }
+      const orderedChanges = TRACKABLE_FIELD_ORDER.filter((f) =>
+        mergedChangeSet.has(f)
+      );
+      nextRecentlyChangedFields =
+        orderedChanges.length > 0 ? orderedChanges : undefined;
+      nextDraftChangeNote = buildDraftChangeNote(
+        orderedChanges,
+        nextIsCancelled
+      );
+      nextIsNew = true;
+      updatedForNotification = true;
+    }
+  } else if (existing.status === "approved") {
+    // Approved official items: official fields stay UNCHANGED; compute/update single pendingUpdate
+    const computed = computeApprovedPendingUpdate(
+      existing,
+      notice,
+      extracted,
+      nowIso
+    );
+    nextPendingUpdate = computed.nextPendingUpdate;
+    nextFieldTimestamps = computed.nextFieldTimestamps;
+    appliedChanges = computed.changedFields;
+    updatedForNotification = computed.updatedForNotification;
+    retractedPendingUpdate = computed.retracted;
+    if (computed.updatedForNotification) {
+      nextIsNew = true;
+    } else if (computed.retracted) {
+      nextIsNew = false;
     }
   }
 
-  const didMutate = !alreadyHasCitation || filledFields.length > 0;
+  // Ignored items: only attach citation, NEVER resurface or create pendingUpdate
+  const didMutate =
+    !alreadyHasCitation ||
+    filledFields.length > 0 ||
+    appliedChanges.length > 0 ||
+    retractedPendingUpdate;
+
   const updated: ScheduleItem = {
     ...existing,
     course: nextCourse,
@@ -533,12 +1058,20 @@ export function mergeDuplicateIntoItem(
     startTime: nextStartTime,
     endTime: nextEndTime,
     location: nextLocation,
+    isCancelled: nextIsCancelled,
+    isNew: nextIsNew,
+    draftChangeNote: nextDraftChangeNote,
+    recentlyChangedFields: nextRecentlyChangedFields,
+    pendingUpdate: nextPendingUpdate,
     citations: nextCitations,
     fieldTimestamps: nextFieldTimestamps,
     updatedAt: didMutate ? nowIso : existing.updatedAt,
   };
 
-  if (existing.status === "pending_review" && filledFields.length > 0) {
+  if (
+    existing.status === "pending_review" &&
+    (filledFields.length > 0 || appliedChanges.length > 0)
+  ) {
     updated.reviewReasons = recomputeReviewReasons(updated);
     if (!quoteVerified && !updated.reviewReasons.includes("quote_unverified")) {
       updated.reviewReasons = [...updated.reviewReasons, "quote_unverified"];
@@ -549,7 +1082,8 @@ export function mergeDuplicateIntoItem(
     item: updated,
     citationAdded: !alreadyHasCitation,
     filledFields,
-    changedFields,
+    changedFields: appliedChanges,
+    updatedForNotification,
   };
 }
 
@@ -739,34 +1273,109 @@ export function splitCitationFromItem(
   };
 
   if (original.status === "pending_review") {
-    const fillableFields: FillableDuplicateField[] = [
-      "course",
-      "date",
-      "startTime",
-      "endTime",
-      "location",
-    ];
-    for (const field of fillableFields) {
-      const ts = updatedOriginal.fieldTimestamps[field];
-      if (ts?.by === "user") continue;
-      if (updatedOriginal[field] === undefined) continue;
-
-      const anyRemainingHasSnapshot = remainingCitations.some((c) =>
-        Boolean(c.extractedSnapshot)
+    const anyRemainingHasSnapshot = remainingCitations.some((c) =>
+      Boolean(c.extractedSnapshot)
+    );
+    if (anyRemainingHasSnapshot) {
+      const sortedRemaining = [...remainingCitations].sort((a, b) =>
+        compareIsoTimestamps(a.sentAt, b.sentAt)
       );
-      if (!anyRemainingHasSnapshot) continue;
 
-      const remainingValue = remainingCitations.find(
-        (c) => c.extractedSnapshot?.[field] !== undefined
-      )?.extractedSnapshot?.[field];
+      const recomputableTextFields: FillableDuplicateField[] = [
+        "course",
+        "date",
+        "startTime",
+        "endTime",
+        "location",
+      ];
+      for (const field of recomputableTextFields) {
+        if (updatedOriginal.fieldTimestamps[field]?.by === "user") continue;
+        let resolvedVal: string | undefined;
+        let resolvedAt: string | undefined;
+        for (const cit of sortedRemaining) {
+          const val = cit.extractedSnapshot?.[field];
+          if (val !== undefined) {
+            resolvedVal = val;
+            resolvedAt = cit.sentAt;
+          }
+        }
+        updatedOriginal[field] = resolvedVal;
+        if (resolvedVal !== undefined && resolvedAt) {
+          updatedOriginal.fieldTimestamps[field] = {
+            at: resolvedAt,
+            by: "notice",
+          };
+        } else {
+          delete updatedOriginal.fieldTimestamps[field];
+        }
+      }
 
-      if (remainingValue === undefined && ts?.at === targetCitation.sentAt) {
-        updatedOriginal[field] = undefined;
-        delete updatedOriginal.fieldTimestamps[field];
+      if (updatedOriginal.fieldTimestamps.isCancelled?.by !== "user") {
+        let resolvedCancelled = false;
+        let resolvedAt: string | undefined;
+        for (const cit of sortedRemaining) {
+          if (cit.extractedSnapshot?.isCancelled !== undefined) {
+            resolvedCancelled = cit.extractedSnapshot.isCancelled;
+            resolvedAt = cit.sentAt;
+          }
+        }
+        updatedOriginal.isCancelled = resolvedCancelled;
+        if (resolvedCancelled && resolvedAt) {
+          updatedOriginal.fieldTimestamps.isCancelled = {
+            at: resolvedAt,
+            by: "notice",
+          };
+        } else {
+          delete updatedOriginal.fieldTimestamps.isCancelled;
+        }
+      }
+
+      if (sortedRemaining.length <= 1) {
+        updatedOriginal.recentlyChangedFields = undefined;
+        updatedOriginal.draftChangeNote = undefined;
       }
     }
 
     updatedOriginal.reviewReasons = recomputeReviewReasons(updatedOriginal);
+  } else if (original.status === "approved" && original.pendingUpdate) {
+    // Recompute pendingUpdate from remaining citations when a citation is split out of an approved item
+    let recomputed: ScheduleItem = {
+      ...updatedOriginal,
+      pendingUpdate: undefined,
+    };
+    const sortedRemaining = [...remainingCitations].sort((a, b) =>
+      compareIsoTimestamps(a.sentAt, b.sentAt)
+    );
+    for (const cit of sortedRemaining) {
+      if (!cit.extractedSnapshot) continue;
+      const computed = computeApprovedPendingUpdate(
+        recomputed,
+        {
+          source: cit.source,
+          externalId: cit.externalId,
+          sentAt: cit.sentAt,
+          text: cit.quote ?? "",
+        },
+        {
+          kind: cit.extractedSnapshot.kind,
+          title: cit.extractedSnapshot.title,
+          course: cit.extractedSnapshot.course,
+          date: cit.extractedSnapshot.date,
+          startTime: cit.extractedSnapshot.startTime,
+          endTime: cit.extractedSnapshot.endTime,
+          location: cit.extractedSnapshot.location,
+          priority: cit.extractedSnapshot.priority,
+          isCancelled: cit.extractedSnapshot.isCancelled,
+          isRecurring: cit.extractedSnapshot.isRecurring,
+        },
+        nowIso
+      );
+      recomputed = {
+        ...recomputed,
+        pendingUpdate: computed.nextPendingUpdate,
+      };
+    }
+    updatedOriginal.pendingUpdate = recomputed.pendingUpdate;
   }
 
   // Build bidirectional split blocks so neither citation is re-merged into the other item
@@ -980,6 +1589,82 @@ export function applyScheduleItemEdit(
     }
   }
 
+  let nextPendingUpdate = item.pendingUpdate;
+  let nextIsNew = item.isNew;
+  if (item.status === "approved" && item.pendingUpdate) {
+    const p = item.pendingUpdate;
+    const remaining: Partial<
+      Pick<
+        PendingUpdate,
+        "date" | "startTime" | "endTime" | "location" | "isCancelled"
+      >
+    > = {};
+    const remainingTs: Partial<Record<TrackableField, FieldTimestamp>> = {};
+    const remainingFields: TrackableField[] = [];
+
+    if (p.date !== undefined && p.date !== nextDate && item.date === nextDate) {
+      remaining.date = p.date;
+      remainingFields.push("date");
+      if (p.fieldTimestamps?.date) remainingTs.date = p.fieldTimestamps.date;
+    }
+    if (
+      p.startTime !== undefined &&
+      p.startTime !== nextStartTime &&
+      item.startTime === nextStartTime
+    ) {
+      remaining.startTime = p.startTime;
+      remainingFields.push("startTime");
+      if (p.fieldTimestamps?.startTime) {
+        remainingTs.startTime = p.fieldTimestamps.startTime;
+      }
+    }
+    if (
+      nextKind === "event" &&
+      p.endTime !== undefined &&
+      p.endTime !== nextEndTime &&
+      item.endTime === nextEndTime
+    ) {
+      remaining.endTime = p.endTime;
+      remainingFields.push("endTime");
+      if (p.fieldTimestamps?.endTime) {
+        remainingTs.endTime = p.fieldTimestamps.endTime;
+      }
+    }
+    if (
+      p.location !== undefined &&
+      !locationsEqual(p.location, nextLocation) &&
+      locationsEqual(item.location, nextLocation)
+    ) {
+      remaining.location = p.location;
+      remainingFields.push("location");
+      if (p.fieldTimestamps?.location) {
+        remainingTs.location = p.fieldTimestamps.location;
+      }
+    }
+    if (p.isCancelled !== undefined && p.isCancelled !== item.isCancelled) {
+      remaining.isCancelled = p.isCancelled;
+      remainingFields.push("isCancelled");
+      if (p.fieldTimestamps?.isCancelled) {
+        remainingTs.isCancelled = p.fieldTimestamps.isCancelled;
+      }
+    }
+
+    if (remainingFields.length === 0) {
+      nextPendingUpdate = undefined;
+      nextIsNew = false;
+    } else {
+      nextPendingUpdate = {
+        ...remaining,
+        changedFields: remainingFields,
+        fieldTimestamps: remainingTs,
+        detectedAt: p.detectedAt,
+        sourceNoticeKey: p.sourceNoticeKey,
+        sourceNoticeSentAt: p.sourceNoticeSentAt,
+        summaryNote: buildDraftChangeNote(remainingFields, remaining.isCancelled),
+      };
+    }
+  }
+
   const updated: ScheduleItem = {
     ...item,
     title: nextTitle,
@@ -990,6 +1675,8 @@ export function applyScheduleItemEdit(
     endTime: nextEndTime,
     location: nextLocation,
     priority: nextPriority,
+    isNew: nextIsNew,
+    pendingUpdate: nextPendingUpdate,
     fieldTimestamps: nextFieldTimestamps,
     userEditedFields: EDITABLE_FIELD_ORDER.filter((f) => editedSet.has(f)),
     updatedAt: nowIso,
@@ -1102,6 +1789,10 @@ export function toScheduleItemView(
     now
   );
 
+  const recentlyChangedFields =
+    item.recentlyChangedFields ??
+    inferChangedFieldsFromNote(item.draftChangeNote, item.isCancelled);
+
   return {
     ...item,
     canApprove,
@@ -1110,6 +1801,7 @@ export function toScheduleItemView(
     displayTime,
     isPast,
     needsReview,
+    recentlyChangedFields,
     userEditedFields: extractUserEditedFields(item),
     conflicts: [],
   };
