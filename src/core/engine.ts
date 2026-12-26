@@ -32,6 +32,8 @@ import type {
   ScheduleItem,
   ScheduleView,
   SourcePlatform,
+  SyncAllConnectionEntry,
+  SyncAllConnectionsResult,
   SyncConnectionResult,
   UserRecord,
   WeekSummary,
@@ -61,10 +63,12 @@ export interface UniFlowCore {
   ): Promise<ItemActionResult>;
   dismissItem(userId: string, itemId: string): Promise<ItemActionResult>;
   restoreItem(userId: string, itemId: string): Promise<ItemActionResult>;
+  markItemSeen(userId: string, itemId: string): Promise<ItemActionResult>;
   syncConnection(
     userId: string,
     source: SourcePlatform
   ): Promise<SyncConnectionResult>;
+  syncAllConnections(): Promise<SyncAllConnectionsResult>;
 }
 
 function computeWeekSummary(items: ScheduleItem[], now: Date): WeekSummary {
@@ -152,7 +156,7 @@ export function createUniFlowCore(
 ): UniFlowCore {
   const demoAiLimit = config.demoAiLimit ?? DEFAULT_DEMO_AI_LIMIT;
 
-  return {
+  const core: UniFlowCore = {
     async checkHealth(): Promise<HealthStatus> {
       const checkedAt = deps.clock.now().toISOString();
       const ping = await deps.store.ping();
@@ -490,10 +494,14 @@ export function createUniFlowCore(
         };
       }
 
-      await deps.store.saveItems(userId, [applied.item]);
+      const updatedItem: ScheduleItem = {
+        ...applied.item,
+        isNew: false,
+      };
+      await deps.store.saveItems(userId, [updatedItem]);
       return {
         ok: true,
-        item: toScheduleItemView(applied.item),
+        item: toScheduleItemView(updatedItem),
       };
     },
 
@@ -565,6 +573,38 @@ export function createUniFlowCore(
       return {
         ok: true,
         item: toScheduleItemView(restored),
+      };
+    },
+
+    async markItemSeen(
+      userId: string,
+      itemId: string
+    ): Promise<ItemActionResult> {
+      const item = await deps.store.getItem(userId, itemId);
+      if (!item) {
+        return {
+          ok: false,
+          code: "not_found",
+          error: "Không tìm thấy mục lịch.",
+        };
+      }
+
+      if (!item.isNew) {
+        return {
+          ok: true,
+          item: toScheduleItemView(item),
+        };
+      }
+
+      const seen: ScheduleItem = {
+        ...item,
+        isNew: false,
+        updatedAt: deps.clock.now().toISOString(),
+      };
+      await deps.store.saveItems(userId, [seen]);
+      return {
+        ok: true,
+        item: toScheduleItemView(seen),
       };
     },
 
@@ -933,5 +973,70 @@ export function createUniFlowCore(
         await deps.store.releaseSyncLock(connection.id);
       }
     },
+
+    async syncAllConnections(): Promise<SyncAllConnectionsResult> {
+      const checkedAt = deps.clock.now().toISOString();
+      const activeConnections = await deps.store.listActiveConnections();
+
+      const results = await Promise.all(
+        activeConnections.map(async (conn): Promise<SyncAllConnectionEntry> => {
+          try {
+            const res = await core.syncConnection(conn.userId, conn.source);
+            return {
+              userId: conn.userId,
+              connectionId: res.connectionId || conn.id,
+              source: conn.source,
+              accountEmail: conn.accountEmail,
+              status: res.status,
+              fetchedCount: res.fetchedCount,
+              createdCount: res.createdItemIds.length,
+              filteredCount: res.filteredCount,
+              pushSent: res.pushSent,
+              lastSyncedAt: res.lastSyncedAt,
+              ...(res.error ? { error: res.error } : {}),
+            };
+          } catch (err) {
+            const message = err instanceof Error ? err.message : String(err);
+            return {
+              userId: conn.userId,
+              connectionId: conn.id,
+              source: conn.source,
+              accountEmail: conn.accountEmail,
+              status: "error",
+              fetchedCount: 0,
+              createdCount: 0,
+              filteredCount: 0,
+              pushSent: false,
+              lastSyncedAt: conn.lastSyncedAt,
+              error: message,
+            };
+          }
+        })
+      );
+
+      let syncedCount = 0;
+      let skippedLockedCount = 0;
+      let errorCount = 0;
+      let totalCreatedItems = 0;
+
+      for (const entry of results) {
+        if (entry.status === "synced") syncedCount += 1;
+        else if (entry.status === "skipped_locked") skippedLockedCount += 1;
+        else errorCount += 1;
+        totalCreatedItems += entry.createdCount;
+      }
+
+      return {
+        checkedAt,
+        totalConnections: activeConnections.length,
+        syncedCount,
+        skippedLockedCount,
+        errorCount,
+        totalCreatedItems,
+        results,
+      };
+    },
   };
+
+  return core;
 }

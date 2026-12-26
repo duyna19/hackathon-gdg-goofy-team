@@ -32,10 +32,12 @@ interface SyncApiResponse {
 export function SyncBar({ connection, onScheduleUpdated }: SyncBarProps) {
   const router = useRouter();
   const [syncState, setSyncState] = useState<SyncUiState>({ phase: "idle" });
-  const [lastSyncedAt, setLastSyncedAt] = useState<string | undefined>(
-    connection?.lastSyncedAt
-  );
-  const [connStatus, setConnStatus] = useState(connection?.status);
+  const [manualLastSyncedAt, setManualLastSyncedAt] = useState<
+    string | undefined
+  >(undefined);
+  const [manualConnStatus, setManualConnStatus] = useState<
+    "active" | "expired" | "disconnected" | undefined
+  >(undefined);
 
   if (!connection) {
     return (
@@ -48,8 +50,16 @@ export function SyncBar({ connection, onScheduleUpdated }: SyncBarProps) {
     );
   }
 
-  const isExpired = connStatus === "expired";
-  const effectiveLastSynced = lastSyncedAt ?? connection.lastSyncedAt;
+  const effectiveStatus = onScheduleUpdated
+    ? connection.status
+    : (manualConnStatus ?? connection.status);
+  const isExpired = effectiveStatus === "expired";
+  const effectiveLastSynced =
+    manualLastSyncedAt && connection.lastSyncedAt
+      ? manualLastSyncedAt > connection.lastSyncedAt
+        ? manualLastSyncedAt
+        : connection.lastSyncedAt
+      : connection.lastSyncedAt ?? manualLastSyncedAt;
 
   async function handleSyncNow() {
     if (syncState.phase === "running") return;
@@ -62,10 +72,10 @@ export function SyncBar({ connection, onScheduleUpdated }: SyncBarProps) {
         | null;
 
       if (data?.lastSyncedAt) {
-        setLastSyncedAt(data.lastSyncedAt);
+        setManualLastSyncedAt(data.lastSyncedAt);
       }
       if (data?.connectionStatus) {
-        setConnStatus(data.connectionStatus);
+        setManualConnStatus(data.connectionStatus);
       }
       if (data?.scheduleView && onScheduleUpdated) {
         onScheduleUpdated(data.scheduleView);

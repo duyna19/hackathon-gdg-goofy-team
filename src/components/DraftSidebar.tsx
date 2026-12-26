@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { formatVietnamTimestamp } from "@/core/time";
 import type {
   EditScheduleItemPatch,
@@ -16,6 +16,7 @@ import {
   approveItemApi,
   dismissItemApi,
   editItemApi,
+  markItemSeenApi,
   restoreItemApi,
 } from "./item-actions";
 
@@ -709,6 +710,25 @@ export function DraftSidebar({
   const selectedItem = activeSelectedId
     ? draftItems.find((item) => item.id === activeSelectedId) ?? null
     : null;
+
+  const seenAttemptedRef = useRef<Set<string>>(new Set());
+  const onScheduleUpdatedRef = useRef(onScheduleUpdated);
+  useEffect(() => {
+    onScheduleUpdatedRef.current = onScheduleUpdated;
+  });
+
+  useEffect(() => {
+    if (!selectedItem || !selectedItem.isNew) return;
+    const seenKey = `${selectedItem.id}:${selectedItem.updatedAt}`;
+    if (seenAttemptedRef.current.has(seenKey)) return;
+    seenAttemptedRef.current.add(seenKey);
+
+    void markItemSeenApi(selectedItem.id).then((res) => {
+      if (res.ok) {
+        onScheduleUpdatedRef.current?.(res.scheduleView);
+      }
+    });
+  }, [selectedItem]);
 
   function pickNextSelection(removedId: string, nextDrafts: ScheduleItemView[]) {
     if (activeSelectedId !== removedId) return;

@@ -14,6 +14,7 @@ import type {
 import { AppShell } from "./AppShell";
 import { DraftSidebar } from "./DraftSidebar";
 import { SyncBar } from "./SyncBar";
+import { useScheduleAutoRefresh } from "./useScheduleAutoRefresh";
 
 const PRIORITY_LABELS: Record<PriorityLevel, string> = {
   high: "Ưu tiên cao",
@@ -106,6 +107,11 @@ export function CalendarShell({
     setWeekSummary(nextView.weekSummary);
     setConnections(nextView.connections);
   }
+
+  useScheduleAutoRefresh({
+    enabled: true,
+    onScheduleUpdated: handleScheduleUpdated,
+  });
   const draftCount = draftItems.length;
   const totalInWeek =
     weekSummary.pastCount +
