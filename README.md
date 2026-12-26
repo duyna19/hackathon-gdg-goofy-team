@@ -1,107 +1,155 @@
 # UniFlow
 
-Web app gom thông báo học tập thành **Lịch nháp** có trích dẫn nguyên văn, giúp sinh viên duyệt nhanh trước khi đưa vào **Lịch chính thức**.
+> Sinh viên đại học gom thông báo từ Gmail, Outlook và Teams về một lịch nháp có trích dẫn gốc, rồi chỉ cần duyệt thay vì tự đọc, đối chiếu và chép tay từng mốc.
 
-- **Ngôn ngữ & nền tảng**: Next.js 16 (App Router, TypeScript), Tailwind CSS v4, Supabase Postgres (truy cập hoàn toàn qua máy chủ), Vitest.
-- **Thuật ngữ miền**: xem [GLOSSARY.md](./GLOSSARY.md).
-- **Quyết định kiến trúc đồng bộ nền**: xem [docs/adr/0001-dong-bo-nen-bang-supabase-cron.md](./docs/adr/0001-dong-bo-nen-bang-supabase-cron.md).
+Dự án của Goofy Team tại MiniHack 2026: Student Life, Reimagined (GDG on Campus VinUniversity × HUST).
 
-## Phạm vi hiện tại
+## Team
 
-Code hiện có Dán nhanh qua Gemini, Lịch nháp và Lịch chính thức trên cùng màn hình theo ngày/tuần, trích dẫn, duyệt/sửa/bỏ qua/khôi phục, gộp/tách, bản cập nhật/báo hủy và cảnh báo xung đột. Adapter Gmail hỗ trợ OAuth chỉ đọc, Đồng bộ ngay, ngắt kết nối và danh sách đã lọc; endpoint đồng bộ nền và migration Supabase Cron đã có. Các tích hợp cần biến môi trường và xác minh trên dịch vụ thật theo [hướng dẫn thiết lập](./docs/SETUP.md).
+<!-- TODO trước khi nộp: điền họ tên, trường và vai trò -->
 
-Workspace đã có thêm adapter push tới thiết bị (#16) và luồng nạp 12 thông báo mẫu qua Gemini khi Xem thử (#17); cần xác minh trên deployment với cấu hình thật trước khi coi là demo đã đạt. Phép đo chất lượng AI (#18) chưa có báo cáo được xác nhận. Outlook/Teams dùng Dán nhanh; kết nối trực tiếp, xuất `.ics` và đồng bộ Google Calendar là dự định.
+| Name | School | Role |
+| --- | --- | --- |
+| _TODO_ ([@duyna19](https://github.com/duyna19)) | _TODO_ | _TODO_ |
+| _TODO_ ([@ChogSama](https://github.com/ChogSama)) | _TODO_ | _TODO_ |
+| _TODO_ ([@danggiahien2008-afk](https://github.com/danggiahien2008-afk)) | _TODO_ | _TODO_ |
 
-Chưa có kết quả đo thời gian làm tay so với app, độ chính xác AI hoặc biên bản hai lượt demo trên Vercel. Không có con số hiệu quả được công bố. Kịch bản, điều kiện và biểu mẫu ghi nhận nằm trong [docs/DEMO.md](./docs/DEMO.md).
+## Problem
 
-## Yêu cầu môi trường
+- **Task:** Dò lịch học, deadline và sự kiện trong nhiều kênh thông báo, đối chiếu tin cũ với tin mới, rồi chép vào lịch cá nhân.
+- **Target user:** Sinh viên năm 1–4 học nhiều môn mỗi kỳ, có thêm CLB hoặc đồ án, dùng song song email trường (Outlook), Gmail và MS Teams.
+- **Why it hurts:**
+  - **Tần suất:** 85% sinh viên được khảo sát xem email trường mỗi ngày [1].
+  - **Thời gian:** 60% mất hơn 5 phút để tìm thông tin thiết yếu như lịch học [2].
+  - **Hậu quả:** 47% từng lỡ một hạn quan trọng vì không biết đã đến hạn [2].
+  - **Số bước:** 5 bước lặp lại: lọc email → dò từng kênh Teams → đọc app trường → đối chiếu tin đổi giờ, đổi phòng → nhập lại vào lịch.
 
-- Node.js `>= 20.19` (đã kiểm thử với Node 24)
-- npm `>= 10`
+<sub>[1] Bowling Green State University, n = 315, Inside Higher Ed, 2016. [2] Pathify & Thrive Analytics, 9/2025, n = 1.010 (Pathify bán nền tảng số cho đại học). Cả hai khảo sát làm ở Mỹ, không phải số liệu của sinh viên Việt Nam.</sub>
 
-## Chạy ở máy
+## Solution
 
-1. Cài đặt phụ thuộc:
+**Core feature: tự đồng bộ thông báo và duyệt lịch nháp.**
 
-   ```bash
-   npm install
-   ```
+1. **Lấy thông báo:** kết nối Gmail bằng quyền chỉ đọc, sau đó app đồng bộ khi bấm nút hoặc chạy nền mỗi 30 giây. Thông báo Outlook và Teams được đưa vào bằng **Dán nhanh**.
+2. **Đọc và trích xuất:** Gemini lọc tin không có lịch, rút ra sự kiện và deadline kèm câu trích nguyên văn.
+3. **Đối chiếu:** app gộp thông báo trùng, hiện giờ cũ → giờ mới khi có thay đổi, ghi nhận báo hủy và cảnh báo hai sự kiện giao giờ.
+4. **Duyệt:** sinh viên Duyệt, Sửa hoặc Bỏ qua. Lịch chính thức chỉ đổi sau khi sinh viên duyệt.
 
-2. Tạo file biến môi trường cục bộ từ file mẫu (không commit `.env.local`):
+App có thể gửi push khi lịch nháp có việc mới. Chế độ **Xem thử** nạp 12 thông báo giả lập để dùng app mà không cần kết nối Gmail.
 
-   ```bash
-   cp .env.example .env.local
-   ```
+| | Before (làm tay) | After (UniFlow) |
+| --- | --- | --- |
+| Tìm thông báo | Mở và lọc từng app | Gmail tự về một màn hình, Outlook/Teams dán vào |
+| Tin trùng, tin đổi giờ | Tự nhớ và đối chiếu | App gộp và hiện phần thay đổi |
+| Trùng giờ | Tự phát hiện | App cảnh báo |
+| Đưa vào lịch | Nhập tay từng mốc | Đọc trích dẫn rồi duyệt hoặc sửa |
 
-   - Nếu chưa cấu hình `SUPABASE_URL` và `SUPABASE_SERVICE_ROLE_KEY`, app tự chạy bằng kho dữ liệu trong bộ nhớ (`MemoryStore`) để phát triển cục bộ.
-   - Khi đã có project Supabase, chạy file migration `supabase/migrations/0001_initial_schema.sql` trong SQL Editor của Supabase rồi điền `SUPABASE_URL` và `SUPABASE_SERVICE_ROLE_KEY` vào `.env.local`. Trình duyệt không truy cập cơ sở dữ liệu trực tiếp — mọi truy vấn đi qua máy chủ Next.js (`/`, `/nguon`, `/api/health`).
+Nhóm chưa đo thời gian tiết kiệm được. Cách đo nằm trong [docs/DEMO.md](./docs/DEMO.md).
 
-   - Để dùng AI, điền `GEMINI_API_KEY`. Gmail cần thêm Google OAuth và khóa mã hóa token. Xem bảng biến cùng các bước tạo project, callback, deploy Vercel và cron trong [docs/SETUP.md](./docs/SETUP.md).
-   - Kiểm tra phần đã điền mà không hiển thị giá trị khóa:
+**Giao diện** (ảnh prototype với dữ liệu giả lập):
 
-     ```bash
-     node --env-file=.env.local scripts/check-setup.mjs
-     node --env-file=.env.local scripts/check-setup.mjs --online
-     ```
+![Lịch tuần ở giữa, Lịch nháp ở cột phải](https://raw.githubusercontent.com/duyna19/hackathon-gdg-goofy-team/prototype/giao-dien-lich/frontend/src/app/prototype/anh/d-tuan.png)
 
-     `--online` chỉ đọc schema Supabase và danh sách model Gemini; chưa xác nhận quota, OAuth hoặc demo đầu cuối.
+## How to Run
 
-3. Chạy máy chủ phát triển:
+**Live link:** _TODO: chưa có link deploy_
 
-   ```bash
-   npm run dev
-   ```
+### Prerequisites
 
-   Mở `http://localhost:3000`.
+- Node.js `>= 20.19` và npm `>= 10`
+- Một [Gemini API key](https://aistudio.google.com/api-keys), cần cho Xem thử và Dán nhanh
 
-## Kiểm thử & kiểm tra chất lượng
+### Setup
 
-- Chạy bộ test module lõi (chạy hoàn toàn ngoại tuyến với `MemoryStore` và 5 thành phần giả):
+```bash
+git clone https://github.com/duyna19/hackathon-gdg-goofy-team.git
+cd hackathon-gdg-goofy-team
+npm install
+cp .env.example .env.local
+```
 
-  ```bash
-  npm test
-  ```
+Mở `.env.local` và điền theo phần bạn muốn chạy:
 
-- Kiểm tra kiểu TypeScript:
+| Muốn dùng | Biến cần điền |
+| --- | --- |
+| Xem thử, Dán nhanh | `GEMINI_API_KEY` |
+| Lưu dữ liệu lâu dài | `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` |
+| Kết nối Gmail | `APP_URL`, `SESSION_SECRET`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `TOKEN_ENCRYPTION_KEY` |
+| Đồng bộ nền | `CRON_SECRET`, cùng Supabase và Gmail ở trên |
+| Push | `NEXT_PUBLIC_VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` |
 
-  ```bash
-  npx tsc --noEmit
-  ```
+Nếu chưa có Supabase, app lưu tạm trong bộ nhớ và mất dữ liệu khi khởi động lại. Các bước tạo Supabase, Google OAuth, Vercel và cron nằm trong [docs/SETUP.md](./docs/SETUP.md).
 
-- Kiểm tra lint:
+### Run
 
-  ```bash
-  npm run lint
-  ```
+```bash
+npm run dev
+```
 
-- Build sản phẩm (giống trên Vercel):
+Mở <http://localhost:3000> và bấm **Xem thử**.
 
-  ```bash
-  npm run build
-  ```
+### Kiểm tra code
 
-## Kiến trúc thư mục chính
+```bash
+npm test
+npm run typecheck
+npm run lint
+```
 
-- `src/core/`: Module lõi độc lập framework (`types.ts`, `ports.ts`, `time.ts`, `engine.ts`), nhận 5 thành phần có thể thay thế (`NoticeSource`, `AiReader`, `Store`, `PushSender`, `Clock`).
-- `src/adapters/`: Các adapter thực tế và giả lập (`memory-store.ts`, `supabase-store.ts`, `fakes.ts`, `runtime.ts`).
-- `src/app/` & `src/components/`: Giao diện theo bảng màu bản D (Olive `#4B5548`, Sage `#DCE8D5`, Cream `#F5F2E9`, Be `#C9B99F`, Đỏ gạch `#A23B29`, font Be Vietnam Pro) và API route phía máy chủ.
-- `supabase/migrations/`: Migration SQL cho Supabase Postgres với RLS bật trên toàn bộ bảng.
+## Tech Stack
 
-## AI Usage
+| Phần | Công nghệ |
+| --- | --- |
+| Frontend | Next.js 16 (App Router), React 19, TypeScript, Tailwind CSS 4 |
+| Backend | Next.js Route Handlers, Zod, Web Push |
+| Database | Supabase Postgres, Supabase Cron cho đồng bộ nền |
+| Hosting | Vercel (dự kiến) |
+| Test | Vitest |
 
-- **Trong sản phẩm:** Gemini đọc thông báo giả lập được kết nối qua Gmail hoặc đưa vào Dán nhanh, trích xuất sự kiện/deadline, thời gian, địa điểm, mức ưu tiên, trích dẫn và đề xuất khớp mục đã có. Model dùng theo `GEMINI_MODEL` hoặc mặc định trong `src/adapters/gemini-reader.ts`.
-- **Phần code quyết định:** kiểm tra schema và trích dẫn nguyên văn, trạng thái duyệt, gộp/cập nhật, xung đột và thứ tự lịch nháp. Người dùng duyệt trước khi đổi Lịch chính thức. AI không tự ghi vào lịch chính thức.
-- **Dữ liệu:** nội dung thông báo được gửi tới Gemini; bản đầu chỉ dùng hộp thư thử nghiệm và dữ liệu giả lập. Không đưa hộp thư cá nhân hoặc khóa vào dữ liệu thử.
-- **Hỗ trợ phát triển:** ở lượt hoàn thiện #3/#4/#19, OpenAI Codex được dùng để đọc spec/code, kiểm tra cấu hình và soạn tài liệu/lệnh kiểm tra. Nhóm cần bổ sung các công cụ AI khác đã thực sự dùng trước khi nộp; chưa có thông tin xác nhận đầy đủ cho các lượt phát triển trước.
-- **Đánh giá:** test tự động dùng AI giả để kiểm tra quy tắc; không phải số đo chất lượng Gemini. Chưa có báo cáo đánh giá AI thật của #18.
+**Google technologies used:** Gemini API qua Google GenAI SDK, Gmail API, Google OAuth 2.0, Google Fonts (Be Vietnam Pro).
 
-## Pre-existing Code & Templates
+## AI Usage (MANDATORY)
 
-- Next.js, React, Tailwind CSS, Supabase JS, Google GenAI SDK và Vitest là framework/thư viện có sẵn; phiên bản nằm trong `package.json` và `package-lock.json`. Việc có dependency chưa chứng minh tính năng tương ứng đã hoạt động đầu cuối.
-- Thiết kế dùng bản **D** được chủ repo chọn trong [spec #2](https://github.com/duyna19/hackathon-gdg-goofy-team/issues/2#issuecomment-8086893267): thanh biểu tượng bên trái, lịch tuần ở giữa, Lịch nháp bên phải, màu sage/cream. Prototype tham chiếu nằm ở [nhánh `prototype/giao-dien-lich`](https://github.com/duyna19/hackathon-gdg-goofy-team/tree/prototype/giao-dien-lich); quyết định trong spec là dựng khung app mới ở gốc repo, không lấy khung từ PR #1.
-- Ảnh giao diện bản D đã được ghi trong spec:
+### Công cụ AI khi phát triển
 
-  ![Ảnh prototype bản D: lịch tuần và Lịch nháp](https://raw.githubusercontent.com/duyna19/hackathon-gdg-goofy-team/prototype/giao-dien-lich/frontend/src/app/prototype/anh/d-tuan.png)
+<!-- TODO trước khi nộp: cả nhóm rà lại, thêm mọi công cụ AI khác đã dùng -->
 
-- Ảnh trên ghi nhận prototype được chọn; nguồn ảnh/template bên ngoài mà prototype có thể dựa theo chưa được xác nhận trong spec. Nhóm cần bổ sung nguồn gốc và giấy phép nếu có, trước khi nộp. Không coi việc chưa xác nhận là tuyên bố không sử dụng template bên ngoài.
-- Font giao diện dùng **Be Vietnam Pro** qua `next/font/google`. Tài liệu ý tưởng có sẵn nằm trong `docs/PROJECT_PROPOSAL.pdf`, `docs/GoofyTeam_Workflow_Userflow.pdf` và `docs/OVERVIEW.md`; phạm vi bản đầu lấy theo issue #2 cùng các quyết định cập nhật trên issue.
+| Tool | Used for |
+| --- | --- |
+| Claude Code | Dựng prototype để so sánh giao diện, viết glossary, ghi quyết định kiến trúc, soạn README |
+| OpenAI Codex | Đọc spec và code, kiểm tra cấu hình, soạn tài liệu thiết lập và kịch bản demo |
+
+### AI bên trong sản phẩm
+
+- **Model:** Gemini, mặc định `gemini-3.8-flash`, đổi được bằng biến `GEMINI_MODEL`.
+- **Việc AI làm:** phân loại thông báo có lịch hay không; trích xuất loại mục, tiêu đề, môn, ngày giờ, địa điểm, mức ưu tiên và câu trích; gợi ý thông báo nào nói về cùng một mục lịch.
+- **Việc code kiểm tra:** cấu trúc JSON, ngày giờ và việc câu trích có thật trong thông báo gốc. Code cũng tự tính xung đột và áp dụng cập nhật, không giao cho AI.
+- **Human check:** thông tin thiếu hoặc mơ hồ được gắn nhãn **Cần xem lại**. Mọi mục AI đề xuất đều chờ sinh viên duyệt, và thông báo bị gộp nhầm có thể tách ra.
+
+## Pre-existing Code & Templates (MANDATORY)
+
+- **Framework và thư viện:** [Next.js](https://nextjs.org), [React](https://react.dev), [Tailwind CSS](https://tailwindcss.com), [supabase-js](https://github.com/supabase/supabase-js), [Google GenAI SDK](https://github.com/googleapis/js-genai), [web-push](https://github.com/web-push-libs/web-push), [Zod](https://zod.dev), [Vitest](https://vitest.dev). Danh sách đầy đủ có trong [package.json](./package.json).
+- **Font:** [Be Vietnam Pro](https://fonts.google.com/specimen/Be+Vietnam+Pro).
+- **UI kit:** không dùng thư viện component.
+- **Bố cục tham khảo:** giao diện được chọn từ [prototype của nhóm](https://github.com/duyna19/hackathon-gdg-goofy-team/tree/prototype/giao-dien-lich), dựng theo một bố cục tham khảo. _TODO: thêm link nguồn của bố cục đó._
+
+## Data & Responsibility
+
+- **Data source:** 12 thông báo giả lập do nhóm soạn cho chế độ Xem thử. Demo Gmail dùng hộp thư thử nghiệm chỉ chứa tin giả lập, không dùng thư cá nhân.
+- **Personal data handling:**
+  - App chỉ xin quyền đọc Gmail, không gửi hoặc sửa thư.
+  - Token Gmail được mã hóa AES-256-GCM trước khi lưu. Ngắt kết nối sẽ thu hồi quyền ở Google và xóa token.
+  - Database không lưu tiêu đề hay toàn bộ nội dung thư, chỉ lưu mục lịch, câu trích và thông tin nguồn.
+  - Trình duyệt không truy cập database trực tiếp.
+- **Known risks/limits:**
+  - Nội dung thông báo được gửi tới Gemini API để xử lý.
+  - AI có thể đọc sai hoặc bỏ sót. Nhóm chưa công bố số đo độ chính xác, nên người dùng cần đối chiếu trích dẫn trước khi duyệt.
+  - Outlook và Teams chưa kết nối trực tiếp vì tài khoản trường có thể cần quản trị viên cấp quyền.
+  - Google OAuth ở chế độ Testing chỉ cho tài khoản thử nghiệm đăng nhập, và phải kết nối lại sau 7 ngày.
+  - Gmail, đồng bộ nền và push chưa được xác nhận qua một lượt demo trọn vẹn trên bản deploy.
+
+## What's Next
+
+- Đo thời gian làm tay so với dùng app, và đo độ chính xác của AI trên cùng bộ thông báo mẫu.
+- Kết nối trực tiếp Outlook, sau đó là Teams.
+- Xuất lịch đã duyệt ra file `.ics` hoặc đồng bộ sang Google Calendar.
