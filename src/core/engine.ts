@@ -29,11 +29,16 @@ import type {
   ConnectGmailResult,
   ConnectionRecord,
   CoreConfig,
+  DisconnectSourceResult,
   EditScheduleItemPatch,
   ExistingItemSummary,
   FilteredNoticeRecord,
+  FilteredNoticeViewItem,
+  FilteredNoticesView,
+  FilteredReason,
   HealthStatus,
   ItemActionResult,
+  LiveSubjectsStatus,
   PublicConnectionSummary,
   PushPayload,
   QuickPasteInput,
@@ -41,9 +46,13 @@ import type {
   RawNotice,
   ScheduleItem,
   ScheduleView,
+  SourceEntryView,
   SourcePlatform,
+  SourcesView,
   SplitBlock,
   SplitCitationResult,
+  SyncAllConnectionEntry,
+  SyncAllConnectionsResult,
   SyncConnectionResult,
   UserRecord,
   WeekSummary,
@@ -63,7 +72,13 @@ export interface UniFlowCore {
     userId: string,
     options?: { weekDate?: string }
   ): Promise<ScheduleView>;
+  getSourcesView(userId: string): Promise<SourcesView>;
+  disconnectSource(
+    userId: string,
+    source: SourcePlatform
+  ): Promise<DisconnectSourceResult>;
   listFilteredNotices(userId: string): Promise<FilteredNoticeRecord[]>;
+  getFilteredNoticesView(userId: string): Promise<FilteredNoticesView>;
   ingestQuickPaste(
     userId: string,
     input: QuickPasteInput
@@ -82,10 +97,27 @@ export interface UniFlowCore {
     itemId: string,
     citationId: string
   ): Promise<SplitCitationResult>;
+  markItemSeen(userId: string, itemId: string): Promise<ItemActionResult>;
   syncConnection(
     userId: string,
     source: SourcePlatform
   ): Promise<SyncConnectionResult>;
+  syncAllConnections(): Promise<SyncAllConnectionsResult>;
+}
+
+const FILTERED_REASON_LABELS: Record<FilteredReason, string> = {
+  no_schedule: "Không có lịch",
+  past_event: "Chỉ có việc đã qua",
+  unreadable: "không đọc được",
+};
+
+function isConnectionExpiredError(err: unknown): boolean {
+  return (
+    typeof err === "object" &&
+    err !== null &&
+    "code" in err &&
+    (err as { code?: unknown }).code === "CONNECTION_EXPIRED"
+  );
 }
 
 function computeWeekSummary(
@@ -254,7 +286,7 @@ export function createUniFlowCore(
 ): UniFlowCore {
   const demoAiLimit = config.demoAiLimit ?? DEFAULT_DEMO_AI_LIMIT;
 
-  return {
+  const core: UniFlowCore = {
     async checkHealth(): Promise<HealthStatus> {
       const checkedAt = deps.clock.now().toISOString();
       const ping = await deps.store.ping();
@@ -656,15 +688,19 @@ export function createUniFlowCore(
         };
       }
 
-      await deps.store.saveItems(userId, [applied.item]);
+      const updatedItem: ScheduleItem = {
+        ...applied.item,
+        isNew: false,
+      };
+      await deps.store.saveItems(userId, [updatedItem]);
       const allItems = await deps.store.listItems(userId);
       const conflictsById = computeConflicts(allItems);
       return {
         ok: true,
         item: toScheduleItemView(
-          applied.item,
+          updatedItem,
           now,
-          conflictsById.get(applied.item.id)
+          conflictsById.get(updatedItem.id)
         ),
       };
     },
@@ -837,8 +873,237 @@ export function createUniFlowCore(
       };
     },
 
+    async markItemSeen(
+      userId: string,
+      itemId: string
+    ): Promise<ItemActionResult> {
+      const item = await deps.store.getItem(userId, itemId);
+      if (!item) {
+        return {
+          ok: false,
+          code: "not_found",
+          error: "Không tìm thấy mục lịch.",
+        };
+      }
+
+      const now = deps.clock.now();
+      if (!item.isNew) {
+        const allItems = await deps.store.listItems(userId);
+        const conflictsById = computeConflicts(allItems);
+        return {
+          ok: true,
+          item: toScheduleItemView(item, now, conflictsById.get(item.id)),
+        };
+      }
+
+      const seen: ScheduleItem = {
+        ...item,
+        isNew: false,
+        updatedAt: now.toISOString(),
+      };
+      await deps.store.saveItems(userId, [seen]);
+      const allItems = await deps.store.listItems(userId);
+      const conflictsById = computeConflicts(allItems);
+      return {
+        ok: true,
+        item: toScheduleItemView(seen, now, conflictsById.get(seen.id)),
+      };
+    },
+
     async listFilteredNotices(userId: string): Promise<FilteredNoticeRecord[]> {
       return deps.store.listFilteredNotices(userId);
+    },
+
+    async getFilteredNoticesView(userId: string): Promise<FilteredNoticesView> {
+      const [records, connections] = await Promise.all([
+        deps.store.listFilteredNotices(userId),
+        deps.store.getConnections(userId),
+      ]);
+
+      const gmailConn = connections.find((c) => c.source === "gmail");
+      let gmailStatus: FilteredNoticesView["gmailStatus"] =
+        !gmailConn || gmailConn.status === "disconnected"
+          ? "disconnected"
+          : gmailConn.status === "expired"
+            ? "expired"
+            : "connected";
+
+      const gmailExternalIds = Array.from(
+        new Set(
+          records.filter((r) => r.source === "gmail").map((r) => r.externalId)
+        )
+      );
+
+      let liveSubjects: Record<string, { subject?: string; webUrl?: string }> =
+        {};
+      let liveSubjectsStatus: LiveSubjectsStatus = "not_applicable";
+      let liveSubjectsError: string | undefined;
+
+      if (gmailExternalIds.length > 0) {
+        if (gmailStatus === "disconnected") {
+          liveSubjectsStatus = "disconnected";
+        } else if (gmailStatus === "expired") {
+          liveSubjectsStatus = "expired";
+        } else if (gmailConn) {
+          try {
+            liveSubjects = await deps.noticeSource.fetchLiveSubjects(
+              gmailConn,
+              gmailExternalIds
+            );
+            liveSubjectsStatus = "loaded";
+          } catch (err) {
+            const message = err instanceof Error ? err.message : String(err);
+            liveSubjectsError = message;
+            if (isConnectionExpiredError(err)) {
+              gmailStatus = "expired";
+              liveSubjectsStatus = "expired";
+              await deps.store.upsertConnection({
+                ...gmailConn,
+                status: "expired",
+                lastSyncError: message,
+              });
+            } else {
+              liveSubjectsStatus = "unavailable";
+            }
+          }
+        }
+      }
+
+      const items: FilteredNoticeViewItem[] = records.map((record) => {
+        const isGmail = record.source === "gmail";
+        const live = isGmail ? liveSubjects[record.externalId] : undefined;
+        return {
+          id: record.id,
+          noticeKey: record.noticeKey,
+          source: record.source,
+          viaQuickPaste: !isGmail,
+          sentAt: record.sentAt,
+          reason: record.reason,
+          reasonLabel: FILTERED_REASON_LABELS[record.reason],
+          ...(isGmail && live?.subject ? { liveSubject: live.subject } : {}),
+          ...(isGmail && (live?.webUrl ?? record.webUrl)
+            ? { webUrl: live?.webUrl ?? record.webUrl }
+            : {}),
+        };
+      });
+
+      return {
+        userId,
+        items,
+        gmailStatus,
+        liveSubjectsStatus,
+        ...(liveSubjectsError ? { liveSubjectsError } : {}),
+      };
+    },
+
+    async disconnectSource(
+      userId: string,
+      source: SourcePlatform
+    ): Promise<DisconnectSourceResult> {
+      const connections = await deps.store.getConnections(userId);
+      const connection = connections.find((c) => c.source === source);
+
+      if (!connection) {
+        return {
+          ok: true,
+          source,
+          disconnected: false,
+          revokedAtProvider: false,
+        };
+      }
+
+      const hasToken = Boolean(
+        connection.encryptedRefreshToken || connection.encryptedAccessToken
+      );
+
+      if (hasToken) {
+        try {
+          await deps.noticeSource.revokeAccess(connection);
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          return {
+            ok: false,
+            source,
+            disconnected: false,
+            revokedAtProvider: false,
+            error: `Không thể thu hồi quyền truy cập ở nhà cung cấp: ${message}`,
+          };
+        }
+      }
+
+      await deps.store.deleteConnection(userId, source);
+
+      return {
+        ok: true,
+        source,
+        disconnected: true,
+        revokedAtProvider: hasToken,
+      };
+    },
+
+    async getSourcesView(userId: string): Promise<SourcesView> {
+      const [connections, filtered] = await Promise.all([
+        deps.store.getConnections(userId),
+        deps.store.listFilteredNotices(userId),
+      ]);
+
+      const gmailConn = connections.find((c) => c.source === "gmail");
+      const gmailStatus: SourcesView["gmail"]["status"] =
+        !gmailConn || gmailConn.status === "disconnected"
+          ? "disconnected"
+          : gmailConn.status === "expired"
+            ? "expired"
+            : "connected";
+
+      const gmail: SourcesView["gmail"] =
+        gmailStatus === "disconnected"
+          ? { source: "gmail", status: "disconnected" }
+          : {
+              source: "gmail",
+              status: gmailStatus,
+              accountEmail: gmailConn?.accountEmail,
+              ...(gmailConn?.lastSyncedAt
+                ? { lastSyncedAt: gmailConn.lastSyncedAt }
+                : {}),
+              ...(gmailConn?.lastSyncError
+                ? { lastSyncError: gmailConn.lastSyncError }
+                : {}),
+            };
+
+      const sources: SourceEntryView[] = [
+        {
+          source: "gmail",
+          label: "Gmail",
+          connectable: true,
+          status: gmail.status,
+          ...(gmail.accountEmail ? { accountEmail: gmail.accountEmail } : {}),
+          ...(gmail.lastSyncedAt ? { lastSyncedAt: gmail.lastSyncedAt } : {}),
+          ...(gmail.lastSyncError
+            ? { lastSyncError: gmail.lastSyncError }
+            : {}),
+        },
+        {
+          source: "outlook",
+          label: "Outlook",
+          connectable: false,
+          status: "unsupported",
+          quickPasteHref: "/dan-nhanh",
+        },
+        {
+          source: "teams",
+          label: "Teams",
+          connectable: false,
+          status: "unsupported",
+          quickPasteHref: "/dan-nhanh",
+        },
+      ];
+
+      return {
+        userId,
+        gmail,
+        sources,
+        filteredCount: filtered.length,
+      };
     },
 
     async getScheduleView(
@@ -1239,5 +1504,70 @@ export function createUniFlowCore(
         await deps.store.releaseSyncLock(connection.id);
       }
     },
+
+    async syncAllConnections(): Promise<SyncAllConnectionsResult> {
+      const checkedAt = deps.clock.now().toISOString();
+      const activeConnections = await deps.store.listActiveConnections();
+
+      const results = await Promise.all(
+        activeConnections.map(async (conn): Promise<SyncAllConnectionEntry> => {
+          try {
+            const res = await core.syncConnection(conn.userId, conn.source);
+            return {
+              userId: conn.userId,
+              connectionId: res.connectionId || conn.id,
+              source: conn.source,
+              accountEmail: conn.accountEmail,
+              status: res.status,
+              fetchedCount: res.fetchedCount,
+              createdCount: res.createdItemIds.length,
+              filteredCount: res.filteredCount,
+              pushSent: res.pushSent,
+              lastSyncedAt: res.lastSyncedAt,
+              ...(res.error ? { error: res.error } : {}),
+            };
+          } catch (err) {
+            const message = err instanceof Error ? err.message : String(err);
+            return {
+              userId: conn.userId,
+              connectionId: conn.id,
+              source: conn.source,
+              accountEmail: conn.accountEmail,
+              status: "error",
+              fetchedCount: 0,
+              createdCount: 0,
+              filteredCount: 0,
+              pushSent: false,
+              lastSyncedAt: conn.lastSyncedAt,
+              error: message,
+            };
+          }
+        })
+      );
+
+      let syncedCount = 0;
+      let skippedLockedCount = 0;
+      let errorCount = 0;
+      let totalCreatedItems = 0;
+
+      for (const entry of results) {
+        if (entry.status === "synced") syncedCount += 1;
+        else if (entry.status === "skipped_locked") skippedLockedCount += 1;
+        else errorCount += 1;
+        totalCreatedItems += entry.createdCount;
+      }
+
+      return {
+        checkedAt,
+        totalConnections: activeConnections.length,
+        syncedCount,
+        skippedLockedCount,
+        errorCount,
+        totalCreatedItems,
+        results,
+      };
+    },
   };
+
+  return core;
 }

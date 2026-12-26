@@ -97,6 +97,7 @@ export interface AppShellProps {
   title: string;
   isDemo?: boolean;
   headerRight?: ReactNode;
+  topBanner?: ReactNode;
   children: ReactNode;
 }
 
@@ -104,6 +105,7 @@ export function AppShell({
   title,
   isDemo = false,
   headerRight,
+  topBanner,
   children,
 }: AppShellProps) {
   const pathname = usePathname();
@@ -179,6 +181,8 @@ export function AppShell({
             </div>
           ) : null}
         </header>
+
+        {topBanner ? <div className="shrink-0">{topBanner}</div> : null}
 
         <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden pb-16 md:pb-0">
           {children}
