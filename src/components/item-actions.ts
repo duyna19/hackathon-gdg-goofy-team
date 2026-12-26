@@ -105,3 +105,63 @@ export async function restoreItemApi(
     };
   }
 }
+
+export type ClientSplitCitationResult =
+  | {
+      ok: true;
+      originalItem: ScheduleItemView;
+      newItem: ScheduleItemView;
+      newItemId: string;
+      scheduleView: ScheduleView;
+    }
+  | {
+      ok: false;
+      error: string;
+    };
+
+export async function splitCitationApi(
+  itemId: string,
+  citationId: string
+): Promise<ClientSplitCitationResult> {
+  try {
+    const res = await fetch(`/api/items/${encodeURIComponent(itemId)}/split`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ citationId }),
+    });
+
+    const data = (await res.json().catch(() => null)) as {
+      originalItem?: ScheduleItemView;
+      newItem?: ScheduleItemView;
+      newItemId?: string;
+      scheduleView?: ScheduleView;
+      error?: string;
+    } | null;
+
+    if (
+      !res.ok ||
+      !data?.originalItem ||
+      !data?.newItem ||
+      !data?.newItemId ||
+      !data?.scheduleView
+    ) {
+      return {
+        ok: false,
+        error: data?.error ?? "Không thể tách trích dẫn lúc này.",
+      };
+    }
+
+    return {
+      ok: true,
+      originalItem: data.originalItem,
+      newItem: data.newItem,
+      newItemId: data.newItemId,
+      scheduleView: data.scheduleView,
+    };
+  } catch {
+    return {
+      ok: false,
+      error: "Lỗi kết nối máy chủ khi tách trích dẫn.",
+    };
+  }
+}

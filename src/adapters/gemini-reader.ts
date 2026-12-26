@@ -77,9 +77,10 @@ QUY TẮC BẮT BUỘC:
 6. LỊCH LẶP: Nếu thông báo nói về lịch lặp định kỳ ("hàng tuần", "mỗi thứ Tư", "định kỳ"...), chỉ tạo DUY NHẤT một mục lịch cho lần diễn ra sắp tới gần nhất tính từ thời điểm hiện tại (now), và đặt isRecurring = true.
 7. TRÍCH DẪN NGUYÊN VĂN (quote):
    - Bắt buộc sao chép ĐÚNG NGUYÊN VĂN (substring chính xác từng ký tự, không viết lại, không tóm tắt) một câu hoặc cụm câu ngắn trong nội dung thông báo gốc làm căn cứ cho mục lịch đó.
-8. BÁO HỦY & GỘP MỤC:
+8. BÁO HỦY & GỘP THÔNG BÁO TRÙNG:
    - Nếu thông báo báo hủy hoặc nghỉ một buổi học/sự kiện, đặt isCancelled = true.
-   - Nếu thông báo nói về một mục lịch đã có trong danh sách existingItems, điền id của mục đó vào matchedItemId. Nếu nhiều thông báo trong cùng lượt nói về cùng một việc chưa có trong existingItems, gán chung một mã chuỗi ngắn vào batchGroupKey.
+   - Danh sách existingItems gồm mọi mục lịch đang có ở cả ba trạng thái (pending_review, approved, ignored). Nếu thông báo nói về CÙNG MỘT SỰ KIỆN HOẶC DEADLINE với một mục trong existingItems (kể cả khi viết tiêu đề khác nhau, bổ sung thêm phòng/giờ kết thúc, hoặc đến từ nguồn khác như Gmail so với Teams/Outlook), hãy sao chép chính xác id của mục đó vào matchedItemId. Chỉ đặt matchedItemId bằng đúng id có trong existingItems; tuyệt đối không tự bịa id. Nếu là việc mới chưa có trong existingItems, để matchedItemId = null.
+   - Nếu nhiều thông báo trong CÙNG MỘT LƯỢT (batch) nói về cùng một sự kiện hoặc deadline chưa có trong existingItems, gán chung một mã chuỗi ngắn (ví dụ "hoc-bu-mang-7-1") vào batchGroupKey cho các mục đó; ngược lại để batchGroupKey = null.
 9. MỨC ƯU TIÊN (priority): gợi ý "high" (thi, bảo vệ, đổi giờ gấp, báo hủy, deadline quan trọng), "medium" (buổi học, bài tập, họp thường), hoặc "low" (hoạt động ngoại khóa tự chọn).
 10. Luôn trả về đúng một phần tử trong mảng results cho mỗi externalId trong danh sách thông báo đầu vào.`;
 

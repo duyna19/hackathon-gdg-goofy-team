@@ -6,12 +6,15 @@ import type {
   Citation,
   EditableScheduleField,
   EditScheduleItemPatch,
+  ItemActionErrorCode,
   RawNotice,
   ReviewReason,
   ScheduleItem,
   ScheduleItemView,
   ScheduleKind,
   SourcePlatform,
+  SplitBlock,
+  TrackableField,
 } from "./types";
 
 const DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -163,6 +166,18 @@ export function normalizeWhitespace(value: string): string {
   return value.replace(/\s+/g, " ").trim();
 }
 
+export async function computeNoticeContentHash(
+  source: SourcePlatform,
+  text: string
+): Promise<string> {
+  const normalized = `${source}|${normalizeWhitespace(text)}`;
+  const bytes = new TextEncoder().encode(normalized);
+  const digest = await globalThis.crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
 function normalizeTitleKey(title: string): string {
   return normalizeWhitespace(title).toLowerCase();
 }
@@ -251,12 +266,11 @@ export function buildReviewReasons(
   return reasons;
 }
 
-export function buildItemFromExtraction(
-  userId: string,
+export function buildCitationFromNotice(
   notice: RawNotice,
   extracted: AiExtractedItem,
-  nowIso: string
-): ScheduleItem {
+  contentHash?: string
+): { citation: Citation; quoteVerified: boolean } {
   const { verified: quoteVerified, quote: verifiedQuote } = verifyVerbatimQuote(
     notice.text,
     extracted.quote
@@ -265,6 +279,7 @@ export function buildItemFromExtraction(
   const priority = extracted.priority ?? "medium";
 
   const citation: Citation = {
+    id: globalThis.crypto.randomUUID(),
     noticeKey,
     source: notice.source,
     externalId: notice.externalId,
@@ -273,6 +288,7 @@ export function buildItemFromExtraction(
     sentAt: notice.sentAt,
     ...(quoteVerified && verifiedQuote ? { quote: verifiedQuote } : {}),
     webUrl: notice.webUrl,
+    ...(contentHash ? { contentHash } : {}),
     extractedSnapshot: {
       kind: extracted.kind,
       title: extracted.title,
@@ -284,8 +300,26 @@ export function buildItemFromExtraction(
       priority,
       isRecurring: Boolean(extracted.isRecurring),
       isCancelled: Boolean(extracted.isCancelled),
+      quoteVerified,
     },
   };
+
+  return { citation, quoteVerified };
+}
+
+export function buildItemFromExtraction(
+  userId: string,
+  notice: RawNotice,
+  extracted: AiExtractedItem,
+  nowIso: string,
+  contentHash?: string
+): ScheduleItem {
+  const { citation, quoteVerified } = buildCitationFromNotice(
+    notice,
+    extracted,
+    contentHash
+  );
+  const priority = extracted.priority ?? "medium";
 
   const fieldTimestamps: ScheduleItem["fieldTimestamps"] = {};
   if (extracted.date) {
@@ -325,6 +359,451 @@ export function buildItemFromExtraction(
     dismissedUpdates: [],
     createdAt: nowIso,
     updatedAt: nowIso,
+  };
+}
+
+/**
+ * Compares schedule-relevant fields between an existing item and a newly extracted item.
+ * Title and course wording differences are intentionally ignored (Ticket #11).
+ * Only fields already populated on `existing` that differ from `extracted` count as changes
+ * (missing fields on `existing` are completions, not changes).
+ * Kept modular so Ticket #12 can extend change/cancellation handling cleanly.
+ */
+export function detectScheduleFieldChanges(
+  existing: ScheduleItem,
+  extracted: AiExtractedItem
+): TrackableField[] {
+  const changed: TrackableField[] = [];
+
+  if (existing.date && extracted.date && existing.date !== extracted.date) {
+    changed.push("date");
+  }
+  if (
+    existing.startTime &&
+    extracted.startTime &&
+    existing.startTime !== extracted.startTime
+  ) {
+    changed.push("startTime");
+  }
+  if (
+    existing.kind === "event" &&
+    existing.endTime &&
+    extracted.endTime &&
+    existing.endTime !== extracted.endTime
+  ) {
+    changed.push("endTime");
+  }
+  if (
+    existing.location &&
+    extracted.location &&
+    normalizeWhitespace(existing.location).toLowerCase() !==
+      normalizeWhitespace(extracted.location).toLowerCase()
+  ) {
+    changed.push("location");
+  }
+  if (extracted.isCancelled === true && !existing.isCancelled) {
+    changed.push("isCancelled");
+  }
+
+  return changed;
+}
+
+export function hasDuplicateCitation(
+  citations: Citation[],
+  candidate: Citation
+): boolean {
+  return citations.some((existing) => {
+    if (existing.noticeKey === candidate.noticeKey) {
+      return true;
+    }
+    if (
+      existing.contentHash &&
+      candidate.contentHash &&
+      existing.source === candidate.source &&
+      existing.contentHash === candidate.contentHash &&
+      (existing.quote ?? "") === (candidate.quote ?? "")
+    ) {
+      return true;
+    }
+    return false;
+  });
+}
+
+export type FillableDuplicateField =
+  | "course"
+  | "date"
+  | "startTime"
+  | "endTime"
+  | "location";
+
+export interface MergeDuplicateResult {
+  item: ScheduleItem;
+  citationAdded: boolean;
+  filledFields: FillableDuplicateField[];
+  changedFields: TrackableField[];
+}
+
+function canNoticeFillField(
+  existing: ScheduleItem,
+  field: FillableDuplicateField,
+  noticeSentAt: string
+): boolean {
+  if (existing[field] !== undefined) return false;
+  const ts = existing.fieldTimestamps[field];
+  if (!ts) return true;
+  if (ts.by === "user" && noticeSentAt <= ts.at) {
+    return false;
+  }
+  return true;
+}
+
+export function mergeDuplicateIntoItem(
+  existing: ScheduleItem,
+  notice: RawNotice,
+  extracted: AiExtractedItem,
+  nowIso: string,
+  contentHash?: string
+): MergeDuplicateResult {
+  const { citation, quoteVerified } = buildCitationFromNotice(
+    notice,
+    extracted,
+    contentHash
+  );
+  const changedFields = detectScheduleFieldChanges(existing, extracted);
+  const alreadyHasCitation = hasDuplicateCitation(existing.citations, citation);
+  const nextCitations = alreadyHasCitation
+    ? existing.citations
+    : [...existing.citations, citation];
+
+  const filledFields: FillableDuplicateField[] = [];
+  let nextCourse = existing.course;
+  let nextDate = existing.date;
+  let nextStartTime = existing.startTime;
+  let nextEndTime = existing.endTime;
+  let nextLocation = existing.location;
+  const nextFieldTimestamps = { ...existing.fieldTimestamps };
+
+  // Complete missing fields ONLY on pending_review drafts (Ticket #11 AC)
+  if (existing.status === "pending_review") {
+    if (extracted.course && canNoticeFillField(existing, "course", notice.sentAt)) {
+      nextCourse = extracted.course;
+      nextFieldTimestamps.course = { at: notice.sentAt, by: "notice" };
+      filledFields.push("course");
+    }
+    if (extracted.date && canNoticeFillField(existing, "date", notice.sentAt)) {
+      nextDate = extracted.date;
+      nextFieldTimestamps.date = { at: notice.sentAt, by: "notice" };
+      filledFields.push("date");
+    }
+    if (
+      extracted.startTime &&
+      canNoticeFillField(existing, "startTime", notice.sentAt)
+    ) {
+      nextStartTime = extracted.startTime;
+      nextFieldTimestamps.startTime = { at: notice.sentAt, by: "notice" };
+      filledFields.push("startTime");
+    }
+    if (
+      existing.kind === "event" &&
+      extracted.endTime &&
+      nextStartTime &&
+      extracted.endTime > nextStartTime &&
+      canNoticeFillField(existing, "endTime", notice.sentAt)
+    ) {
+      nextEndTime = extracted.endTime;
+      nextFieldTimestamps.endTime = { at: notice.sentAt, by: "notice" };
+      filledFields.push("endTime");
+    }
+    if (
+      extracted.location &&
+      canNoticeFillField(existing, "location", notice.sentAt)
+    ) {
+      nextLocation = extracted.location;
+      nextFieldTimestamps.location = { at: notice.sentAt, by: "notice" };
+      filledFields.push("location");
+    }
+  }
+
+  const didMutate = !alreadyHasCitation || filledFields.length > 0;
+  const updated: ScheduleItem = {
+    ...existing,
+    course: nextCourse,
+    date: nextDate,
+    startTime: nextStartTime,
+    endTime: nextEndTime,
+    location: nextLocation,
+    citations: nextCitations,
+    fieldTimestamps: nextFieldTimestamps,
+    updatedAt: didMutate ? nowIso : existing.updatedAt,
+  };
+
+  if (existing.status === "pending_review" && filledFields.length > 0) {
+    updated.reviewReasons = recomputeReviewReasons(updated);
+    if (!quoteVerified && !updated.reviewReasons.includes("quote_unverified")) {
+      updated.reviewReasons = [...updated.reviewReasons, "quote_unverified"];
+    }
+  }
+
+  return {
+    item: updated,
+    citationAdded: !alreadyHasCitation,
+    filledFields,
+    changedFields,
+  };
+}
+
+export function makeContentHashBlockKey(contentHash: string): string {
+  return `hash:${contentHash}`;
+}
+
+export function isSplitBlockedForItem(
+  splitBlocks: SplitBlock[],
+  itemId: string,
+  noticeKey: string,
+  contentHash?: string
+): boolean {
+  const hashKey = contentHash ? makeContentHashBlockKey(contentHash) : undefined;
+  return splitBlocks.some(
+    (block) =>
+      block.itemId === itemId &&
+      (block.noticeKey === noticeKey ||
+        (hashKey !== undefined && block.noticeKey === hashKey))
+  );
+}
+
+export function hasAnySplitBlockForNotice(
+  splitBlocks: SplitBlock[],
+  noticeKey: string,
+  contentHash?: string
+): boolean {
+  const hashKey = contentHash ? makeContentHashBlockKey(contentHash) : undefined;
+  return splitBlocks.some(
+    (block) =>
+      block.noticeKey === noticeKey ||
+      (hashKey !== undefined && block.noticeKey === hashKey)
+  );
+}
+
+/**
+ * Finds an existing non-blocked item that already holds a citation from this notice
+ * (by noticeKey or contentHash), used after a split block prevents re-merging into
+ * the original item so re-ingesting the same notice keeps them as two separate items.
+ */
+export function findExistingSplitOwnerItem(
+  items: Iterable<ScheduleItem>,
+  splitBlocks: SplitBlock[],
+  noticeKey: string,
+  contentHash: string,
+  extracted: AiExtractedItem
+): ScheduleItem | undefined {
+  for (const item of items) {
+    if (isSplitBlockedForItem(splitBlocks, item.id, noticeKey, contentHash)) {
+      continue;
+    }
+    const ownsCitation = item.citations.some(
+      (c) =>
+        c.noticeKey === noticeKey ||
+        (c.contentHash === contentHash &&
+          (c.extractedSnapshot?.kind ?? item.kind) === extracted.kind)
+    );
+    if (ownsCitation) {
+      return item;
+    }
+  }
+  return undefined;
+}
+
+export type BuildSplitResult =
+  | {
+      ok: true;
+      originalItem: ScheduleItem;
+      newItem: ScheduleItem;
+      blocksToAdd: SplitBlock[];
+    }
+  | {
+      ok: false;
+      code: ItemActionErrorCode;
+      error: string;
+    };
+
+export function splitCitationFromItem(
+  original: ScheduleItem,
+  citationId: string,
+  nowIso: string
+): BuildSplitResult {
+  const targetIndex = original.citations.findIndex(
+    (c) => c.id === citationId || c.noticeKey === citationId
+  );
+  if (targetIndex === -1) {
+    return {
+      ok: false,
+      code: "not_found",
+      error: "Không tìm thấy trích dẫn cần tách.",
+    };
+  }
+
+  if (original.citations.length < 2) {
+    return {
+      ok: false,
+      code: "invalid_state",
+      error: "Chỉ có thể tách khi mục lịch có từ 2 trích dẫn trở lên.",
+    };
+  }
+
+  const targetCitation = original.citations[targetIndex];
+  const remainingCitations = original.citations.filter(
+    (_, idx) => idx !== targetIndex
+  );
+
+  // Build brand-new pending_review draft item from target citation's extracted snapshot
+  const snap = targetCitation.extractedSnapshot;
+  const newKind = snap?.kind ?? original.kind;
+  const newTitle = snap?.title ?? original.title;
+  const newCourse = snap ? snap.course : original.course;
+  const newDate = snap ? snap.date : original.date;
+  const newStartTime = snap ? snap.startTime : original.startTime;
+  const newEndTime =
+    newKind === "deadline"
+      ? undefined
+      : snap
+        ? snap.endTime
+        : original.endTime;
+  const newLocation = snap ? snap.location : original.location;
+  const newPriority = snap?.priority ?? original.priority;
+  const newIsRecurring = Boolean(snap?.isRecurring);
+  const newIsCancelled = Boolean(snap?.isCancelled);
+  const newQuoteVerified = snap?.quoteVerified ?? Boolean(targetCitation.quote);
+
+  const newFieldTimestamps: ScheduleItem["fieldTimestamps"] = {};
+  if (newDate) {
+    newFieldTimestamps.date = { at: targetCitation.sentAt, by: "notice" };
+  }
+  if (newStartTime) {
+    newFieldTimestamps.startTime = { at: targetCitation.sentAt, by: "notice" };
+  }
+  if (newEndTime) {
+    newFieldTimestamps.endTime = { at: targetCitation.sentAt, by: "notice" };
+  }
+  if (newLocation) {
+    newFieldTimestamps.location = { at: targetCitation.sentAt, by: "notice" };
+  }
+  if (newIsCancelled) {
+    newFieldTimestamps.isCancelled = { at: targetCitation.sentAt, by: "notice" };
+  }
+
+  const newItem: ScheduleItem = {
+    id: globalThis.crypto.randomUUID(),
+    userId: original.userId,
+    kind: newKind,
+    status: "pending_review",
+    title: newTitle,
+    course: newCourse,
+    date: newDate,
+    startTime: newStartTime,
+    endTime: newEndTime,
+    location: newLocation,
+    priority: newPriority,
+    isCancelled: newIsCancelled,
+    isRecurring: newIsRecurring,
+    isNew: true,
+    reviewReasons: buildReviewReasons(
+      {
+        kind: newKind,
+        title: newTitle,
+        course: newCourse,
+        date: newDate,
+        startTime: newStartTime,
+        endTime: newEndTime,
+        location: newLocation,
+        priority: newPriority,
+        isRecurring: newIsRecurring,
+        isCancelled: newIsCancelled,
+      },
+      newQuoteVerified
+    ),
+    citations: [targetCitation],
+    fieldTimestamps: newFieldTimestamps,
+    dismissedUpdates: [],
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+
+  // Update original item: remove citation, and on pending_review revert non-user-edited
+  // fields that were ONLY provided by the split-off citation
+  const updatedOriginal: ScheduleItem = {
+    ...original,
+    citations: remainingCitations,
+    fieldTimestamps: { ...original.fieldTimestamps },
+    updatedAt: nowIso,
+  };
+
+  if (original.status === "pending_review") {
+    const fillableFields: FillableDuplicateField[] = [
+      "course",
+      "date",
+      "startTime",
+      "endTime",
+      "location",
+    ];
+    for (const field of fillableFields) {
+      const ts = updatedOriginal.fieldTimestamps[field];
+      if (ts?.by === "user") continue;
+      if (updatedOriginal[field] === undefined) continue;
+
+      const anyRemainingHasSnapshot = remainingCitations.some((c) =>
+        Boolean(c.extractedSnapshot)
+      );
+      if (!anyRemainingHasSnapshot) continue;
+
+      const remainingValue = remainingCitations.find(
+        (c) => c.extractedSnapshot?.[field] !== undefined
+      )?.extractedSnapshot?.[field];
+
+      if (remainingValue === undefined && ts?.at === targetCitation.sentAt) {
+        updatedOriginal[field] = undefined;
+        delete updatedOriginal.fieldTimestamps[field];
+      }
+    }
+
+    updatedOriginal.reviewReasons = recomputeReviewReasons(updatedOriginal);
+  }
+
+  // Build bidirectional split blocks so neither citation is re-merged into the other item
+  const blocksToAdd: SplitBlock[] = [
+    {
+      userId: original.userId,
+      itemId: original.id,
+      noticeKey: targetCitation.noticeKey,
+    },
+  ];
+  if (targetCitation.contentHash) {
+    blocksToAdd.push({
+      userId: original.userId,
+      itemId: original.id,
+      noticeKey: makeContentHashBlockKey(targetCitation.contentHash),
+    });
+  }
+
+  for (const rem of remainingCitations) {
+    blocksToAdd.push({
+      userId: original.userId,
+      itemId: newItem.id,
+      noticeKey: rem.noticeKey,
+    });
+    if (rem.contentHash) {
+      blocksToAdd.push({
+        userId: original.userId,
+        itemId: newItem.id,
+        noticeKey: makeContentHashBlockKey(rem.contentHash),
+      });
+    }
+  }
+
+  return {
+    ok: true,
+    originalItem: updatedOriginal,
+    newItem,
+    blocksToAdd,
   };
 }
 

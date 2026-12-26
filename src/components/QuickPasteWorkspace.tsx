@@ -142,6 +142,22 @@ export function QuickPasteWorkspace({
           detail:
             "Bấm vào từng mục ở cột Lịch nháp bên phải để xem chi tiết và câu trích dẫn nguyên văn.",
         });
+      } else if (result.status === "duplicate") {
+        setText("");
+        setSender("");
+        const firstMergedDraft = result.mergedItems?.find(
+          (item) => item.status === "pending_review"
+        );
+        if (firstMergedDraft) {
+          setSelectedItemId(firstMergedDraft.id);
+        }
+        setFeedback({
+          tone: "info",
+          title: result.message,
+          detail: firstMergedDraft
+            ? "Trích dẫn mới đã được gộp vào mục hiện có. Nếu AI gộp nhầm, bạn có thể bấm Tách ở phần trích dẫn."
+            : "Mục lịch giữ nguyên trạng thái hiện tại và không tạo mục trùng mới.",
+        });
       } else if (
         result.status === "filtered_no_schedule" ||
         result.status === "filtered_past_only"
