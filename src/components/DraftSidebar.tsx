@@ -9,6 +9,7 @@ import type {
   ReviewReason,
   ScheduleItemView,
   ScheduleKind,
+  ScheduleStatus,
   ScheduleView,
   SourcePlatform,
 } from "@/core/types";
@@ -63,6 +64,31 @@ function formatSourceLabel(
   const base =
     source === "teams" ? "Teams" : source === "outlook" ? "Outlook" : "Gmail";
   return viaQuickPaste ? `${base} (dán nhanh)` : base;
+}
+
+function formatConflictStatusLabel(status: ScheduleStatus): string {
+  if (status === "approved") return "Lịch chính thức";
+  if (status === "pending_review") return "Lịch nháp";
+  return "Đã bỏ qua";
+}
+
+function WarningIcon({ className = "h-3.5 w-3.5" }: { className?: string }) {
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className}
+    >
+      <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z" />
+      <path d="M12 9v4" />
+      <path d="M12 17h.01" />
+    </svg>
+  );
 }
 
 function normalizeSearch(value: string): string {
@@ -138,13 +164,22 @@ function DraftRow({
   onSelect: () => void;
   onQuickApprove: () => void;
 }) {
+  const hasConflicts = item.conflicts.length > 0;
+  const firstConflict = item.conflicts[0];
+  const extraConflictsCount = Math.max(0, item.conflicts.length - 1);
   const approveDisabled = !item.canApprove || busy;
   const approveTitle = item.canApprove
-    ? "Duyệt nhanh vào Lịch chính thức"
+    ? hasConflicts
+      ? "Vẫn có thể duyệt vào Lịch chính thức dù đang xung đột"
+      : "Duyệt nhanh vào Lịch chính thức"
     : item.missingReason ?? "Còn thiếu thông tin bắt buộc trước khi duyệt.";
 
   return (
-    <li className="flex items-stretch overflow-hidden rounded-lg border border-dashed border-(--vien-nhap) bg-(--giay) transition-colors hover:bg-(--nhap)/20">
+    <li
+      className={`flex items-stretch overflow-hidden rounded-lg border border-dashed bg-(--giay) transition-colors hover:bg-(--nhap)/20 ${
+        hasConflicts ? "border-(--do)" : "border-(--vien-nhap)"
+      }`}
+    >
       <button
         type="button"
         disabled={approveDisabled}
@@ -193,7 +228,26 @@ function DraftRow({
           {item.location ? ` · ${item.location}` : ""}
         </p>
 
+        {firstConflict ? (
+          <p className="mt-1 flex items-center gap-1 text-[11px] font-semibold text-(--do)">
+            <WarningIcon className="h-3 w-3 shrink-0" />
+            <span className="truncate">
+              Xung đột với {firstConflict.title} ({firstConflict.timeRange})
+              {extraConflictsCount > 0
+                ? ` +${extraConflictsCount}`
+                : ""}
+            </span>
+          </p>
+        ) : null}
+
         <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+          {hasConflicts ? (
+            <span className="inline-flex items-center gap-1 rounded-full bg-(--do-nhat) px-2 py-0.5 text-[10px] font-bold text-(--do)">
+              {item.conflicts.length > 1
+                ? `Xung đột (${item.conflicts.length})`
+                : "Xung đột"}
+            </span>
+          ) : null}
           <span className="rounded-full bg-(--ban) px-2 py-0.5 text-[10px] font-semibold text-(--chi)">
             AI đề xuất
           </span>
@@ -554,6 +608,48 @@ function DraftDetail({
                 </div>
               ) : null}
             </dl>
+
+            {item.conflicts.length > 0 ? (
+              <div
+                role="alert"
+                aria-label="Cảnh báo xung đột"
+                className="mt-3 rounded-lg border border-(--do)/35 bg-(--do-nhat) p-3 text-xs text-(--chu)"
+              >
+                <div className="flex items-center gap-1.5 font-bold text-(--do)">
+                  <WarningIcon className="h-4 w-4 shrink-0" />
+                  <span>
+                    {item.conflicts.length === 1
+                      ? "Xung đột với 1 sự kiện khác"
+                      : `Xung đột với ${item.conflicts.length} sự kiện khác`}
+                  </span>
+                </div>
+                <ul className="mt-2 space-y-1.5">
+                  {item.conflicts.map((conflict) => (
+                    <li
+                      key={conflict.itemId}
+                      className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 rounded-md bg-(--giay)/85 px-2.5 py-1.5"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <span className="font-semibold text-(--chu)">
+                          {conflict.title}
+                        </span>
+                        <span className="ml-1.5 text-[11px] font-semibold text-(--do)">
+                          {conflict.displayTime}
+                        </span>
+                      </div>
+                      <span className="shrink-0 rounded-full bg-(--ban) px-2 py-0.5 text-[10px] font-semibold text-(--chi)">
+                        {formatConflictStatusLabel(conflict.status)}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+                <p className="mt-2 text-[11px] text-(--chi)">
+                  Bạn vẫn có thể bấm{" "}
+                  <strong className="text-(--chu)">Duyệt</strong>, hoặc bấm{" "}
+                  <strong className="text-(--chu)">Sửa</strong> để đổi giờ.
+                </p>
+              </div>
+            ) : null}
 
             {!item.canApprove && item.missingReason ? (
               <div

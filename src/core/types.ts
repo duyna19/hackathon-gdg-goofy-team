@@ -279,7 +279,12 @@ export interface ConflictRef {
   date: string;
   startTime: string;
   endTime?: string;
+  status: ScheduleStatus;
+  timeRange: string;
+  displayTime: string;
 }
+
+export type ConflictInfo = ConflictRef;
 
 export interface ScheduleItemView extends ScheduleItem {
   canApprove: boolean;
