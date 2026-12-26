@@ -363,6 +363,73 @@ export interface QuickPasteResult {
   error?: string;
 }
 
+export type SourceDisplayStatus =
+  | "connected"
+  | "expired"
+  | "disconnected"
+  | "unsupported";
+
+export interface GmailSourceView {
+  source: "gmail";
+  status: "connected" | "expired" | "disconnected";
+  accountEmail?: string;
+  lastSyncedAt?: string;
+  lastSyncError?: string;
+}
+
+export interface SourceEntryView {
+  source: SourcePlatform;
+  label: string;
+  connectable: boolean;
+  status: SourceDisplayStatus;
+  accountEmail?: string;
+  lastSyncedAt?: string;
+  lastSyncError?: string;
+  quickPasteHref?: string;
+}
+
+export interface SourcesView {
+  userId: string;
+  gmail: GmailSourceView;
+  sources: SourceEntryView[];
+  filteredCount: number;
+}
+
+export interface DisconnectSourceResult {
+  ok: boolean;
+  source: SourcePlatform;
+  disconnected: boolean;
+  revokedAtProvider: boolean;
+  error?: string;
+}
+
+export type LiveSubjectsStatus =
+  | "loaded"
+  | "not_applicable"
+  | "disconnected"
+  | "expired"
+  | "unavailable";
+
+export interface FilteredNoticeViewItem {
+  id: string;
+  noticeKey: string;
+  source: SourcePlatform;
+  viaQuickPaste: boolean;
+  sentAt: string;
+  reason: FilteredReason;
+  reasonLabel: string;
+  liveSubject?: string;
+  webUrl?: string;
+}
+
+export interface FilteredNoticesView {
+  userId: string;
+  items: FilteredNoticeViewItem[];
+  gmailStatus: "connected" | "expired" | "disconnected";
+  liveSubjectsStatus: LiveSubjectsStatus;
+  liveSubjectsError?: string;
+}
+
 export interface CoreConfig {
   demoAiLimit?: number;
 }

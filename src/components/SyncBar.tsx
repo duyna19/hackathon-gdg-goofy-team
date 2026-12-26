@@ -32,10 +32,12 @@ interface SyncApiResponse {
 export function SyncBar({ connection, onScheduleUpdated }: SyncBarProps) {
   const router = useRouter();
   const [syncState, setSyncState] = useState<SyncUiState>({ phase: "idle" });
-  const [lastSyncedAt, setLastSyncedAt] = useState<string | undefined>(
-    connection?.lastSyncedAt
-  );
-  const [connStatus, setConnStatus] = useState(connection?.status);
+  const [lastSyncedOverride, setLastSyncedOverride] = useState<
+    string | undefined
+  >(undefined);
+  const [connStatusOverride, setConnStatusOverride] = useState<
+    PublicConnectionSummary["status"] | undefined
+  >(undefined);
 
   if (!connection) {
     return (
@@ -48,8 +50,9 @@ export function SyncBar({ connection, onScheduleUpdated }: SyncBarProps) {
     );
   }
 
-  const isExpired = connStatus === "expired";
-  const effectiveLastSynced = lastSyncedAt ?? connection.lastSyncedAt;
+  const effectiveStatus = connStatusOverride ?? connection.status;
+  const isExpired = effectiveStatus === "expired";
+  const effectiveLastSynced = lastSyncedOverride ?? connection.lastSyncedAt;
 
   async function handleSyncNow() {
     if (syncState.phase === "running") return;
@@ -62,10 +65,10 @@ export function SyncBar({ connection, onScheduleUpdated }: SyncBarProps) {
         | null;
 
       if (data?.lastSyncedAt) {
-        setLastSyncedAt(data.lastSyncedAt);
+        setLastSyncedOverride(data.lastSyncedAt);
       }
       if (data?.connectionStatus) {
-        setConnStatus(data.connectionStatus);
+        setConnStatusOverride(data.connectionStatus);
       }
       if (data?.scheduleView && onScheduleUpdated) {
         onScheduleUpdated(data.scheduleView);
@@ -135,12 +138,18 @@ export function SyncBar({ connection, onScheduleUpdated }: SyncBarProps) {
       </div>
 
       {isExpired ? (
-        <a
-          href="/api/auth/gmail/start"
-          className="inline-flex items-center gap-1.5 rounded-full border border-(--do) bg-(--do-nhat) px-3 py-1.5 text-xs font-semibold text-(--do) transition-opacity hover:opacity-90 sm:px-3.5 sm:text-sm"
+        <div
+          role="alert"
+          className="flex items-center gap-2 rounded-full border border-(--do)/40 bg-(--do-nhat) py-1 pl-3 pr-1.5 text-xs font-semibold text-(--do)"
         >
-          Kết nối lại Gmail
-        </a>
+          <span className="hidden sm:inline">Kết nối Gmail hết hạn</span>
+          <a
+            href="/api/auth/gmail/start"
+            className="inline-flex items-center rounded-full bg-(--do) px-3 py-1 text-xs font-semibold text-white transition-opacity hover:opacity-90"
+          >
+            Kết nối lại
+          </a>
+        </div>
       ) : (
         <button
           type="button"

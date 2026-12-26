@@ -19,11 +19,16 @@ import type {
   ConnectGmailResult,
   ConnectionRecord,
   CoreConfig,
+  DisconnectSourceResult,
   EditScheduleItemPatch,
   ExistingItemSummary,
   FilteredNoticeRecord,
+  FilteredNoticeViewItem,
+  FilteredNoticesView,
+  FilteredReason,
   HealthStatus,
   ItemActionResult,
+  LiveSubjectsStatus,
   PublicConnectionSummary,
   PushPayload,
   QuickPasteInput,
@@ -31,7 +36,9 @@ import type {
   RawNotice,
   ScheduleItem,
   ScheduleView,
+  SourceEntryView,
   SourcePlatform,
+  SourcesView,
   SyncConnectionResult,
   UserRecord,
   WeekSummary,
@@ -48,7 +55,13 @@ export interface UniFlowCore {
   startDemoSession(): Promise<UserRecord>;
   connectGmailAccount(input: ConnectGmailInput): Promise<ConnectGmailResult>;
   getScheduleView(userId: string): Promise<ScheduleView>;
+  getSourcesView(userId: string): Promise<SourcesView>;
+  disconnectSource(
+    userId: string,
+    source: SourcePlatform
+  ): Promise<DisconnectSourceResult>;
   listFilteredNotices(userId: string): Promise<FilteredNoticeRecord[]>;
+  getFilteredNoticesView(userId: string): Promise<FilteredNoticesView>;
   ingestQuickPaste(
     userId: string,
     input: QuickPasteInput
@@ -65,6 +78,21 @@ export interface UniFlowCore {
     userId: string,
     source: SourcePlatform
   ): Promise<SyncConnectionResult>;
+}
+
+const FILTERED_REASON_LABELS: Record<FilteredReason, string> = {
+  no_schedule: "Không có lịch",
+  past_event: "Chỉ có việc đã qua",
+  unreadable: "không đọc được",
+};
+
+function isConnectionExpiredError(err: unknown): boolean {
+  return (
+    typeof err === "object" &&
+    err !== null &&
+    "code" in err &&
+    (err as { code?: unknown }).code === "CONNECTION_EXPIRED"
+  );
 }
 
 function computeWeekSummary(items: ScheduleItem[], now: Date): WeekSummary {
@@ -570,6 +598,198 @@ export function createUniFlowCore(
 
     async listFilteredNotices(userId: string): Promise<FilteredNoticeRecord[]> {
       return deps.store.listFilteredNotices(userId);
+    },
+
+    async getFilteredNoticesView(userId: string): Promise<FilteredNoticesView> {
+      const [records, connections] = await Promise.all([
+        deps.store.listFilteredNotices(userId),
+        deps.store.getConnections(userId),
+      ]);
+
+      const gmailConn = connections.find((c) => c.source === "gmail");
+      let gmailStatus: FilteredNoticesView["gmailStatus"] =
+        !gmailConn || gmailConn.status === "disconnected"
+          ? "disconnected"
+          : gmailConn.status === "expired"
+            ? "expired"
+            : "connected";
+
+      const gmailExternalIds = Array.from(
+        new Set(
+          records.filter((r) => r.source === "gmail").map((r) => r.externalId)
+        )
+      );
+
+      let liveSubjects: Record<string, { subject?: string; webUrl?: string }> =
+        {};
+      let liveSubjectsStatus: LiveSubjectsStatus = "not_applicable";
+      let liveSubjectsError: string | undefined;
+
+      if (gmailExternalIds.length > 0) {
+        if (gmailStatus === "disconnected") {
+          liveSubjectsStatus = "disconnected";
+        } else if (gmailStatus === "expired") {
+          liveSubjectsStatus = "expired";
+        } else if (gmailConn) {
+          try {
+            liveSubjects = await deps.noticeSource.fetchLiveSubjects(
+              gmailConn,
+              gmailExternalIds
+            );
+            liveSubjectsStatus = "loaded";
+          } catch (err) {
+            const message = err instanceof Error ? err.message : String(err);
+            liveSubjectsError = message;
+            if (isConnectionExpiredError(err)) {
+              gmailStatus = "expired";
+              liveSubjectsStatus = "expired";
+              await deps.store.upsertConnection({
+                ...gmailConn,
+                status: "expired",
+                lastSyncError: message,
+              });
+            } else {
+              liveSubjectsStatus = "unavailable";
+            }
+          }
+        }
+      }
+
+      const items: FilteredNoticeViewItem[] = records.map((record) => {
+        const isGmail = record.source === "gmail";
+        const live = isGmail ? liveSubjects[record.externalId] : undefined;
+        return {
+          id: record.id,
+          noticeKey: record.noticeKey,
+          source: record.source,
+          viaQuickPaste: !isGmail,
+          sentAt: record.sentAt,
+          reason: record.reason,
+          reasonLabel: FILTERED_REASON_LABELS[record.reason],
+          ...(isGmail && live?.subject ? { liveSubject: live.subject } : {}),
+          ...(isGmail && (live?.webUrl ?? record.webUrl)
+            ? { webUrl: live?.webUrl ?? record.webUrl }
+            : {}),
+        };
+      });
+
+      return {
+        userId,
+        items,
+        gmailStatus,
+        liveSubjectsStatus,
+        ...(liveSubjectsError ? { liveSubjectsError } : {}),
+      };
+    },
+
+    async disconnectSource(
+      userId: string,
+      source: SourcePlatform
+    ): Promise<DisconnectSourceResult> {
+      const connections = await deps.store.getConnections(userId);
+      const connection = connections.find((c) => c.source === source);
+
+      if (!connection) {
+        return {
+          ok: true,
+          source,
+          disconnected: false,
+          revokedAtProvider: false,
+        };
+      }
+
+      const hasToken = Boolean(
+        connection.encryptedRefreshToken || connection.encryptedAccessToken
+      );
+
+      if (hasToken) {
+        try {
+          await deps.noticeSource.revokeAccess(connection);
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          return {
+            ok: false,
+            source,
+            disconnected: false,
+            revokedAtProvider: false,
+            error: `Không thể thu hồi quyền truy cập ở nhà cung cấp: ${message}`,
+          };
+        }
+      }
+
+      await deps.store.deleteConnection(userId, source);
+
+      return {
+        ok: true,
+        source,
+        disconnected: true,
+        revokedAtProvider: hasToken,
+      };
+    },
+
+    async getSourcesView(userId: string): Promise<SourcesView> {
+      const [connections, filtered] = await Promise.all([
+        deps.store.getConnections(userId),
+        deps.store.listFilteredNotices(userId),
+      ]);
+
+      const gmailConn = connections.find((c) => c.source === "gmail");
+      const gmailStatus: SourcesView["gmail"]["status"] =
+        !gmailConn || gmailConn.status === "disconnected"
+          ? "disconnected"
+          : gmailConn.status === "expired"
+            ? "expired"
+            : "connected";
+
+      const gmail: SourcesView["gmail"] =
+        gmailStatus === "disconnected"
+          ? { source: "gmail", status: "disconnected" }
+          : {
+              source: "gmail",
+              status: gmailStatus,
+              accountEmail: gmailConn?.accountEmail,
+              ...(gmailConn?.lastSyncedAt
+                ? { lastSyncedAt: gmailConn.lastSyncedAt }
+                : {}),
+              ...(gmailConn?.lastSyncError
+                ? { lastSyncError: gmailConn.lastSyncError }
+                : {}),
+            };
+
+      const sources: SourceEntryView[] = [
+        {
+          source: "gmail",
+          label: "Gmail",
+          connectable: true,
+          status: gmail.status,
+          ...(gmail.accountEmail ? { accountEmail: gmail.accountEmail } : {}),
+          ...(gmail.lastSyncedAt ? { lastSyncedAt: gmail.lastSyncedAt } : {}),
+          ...(gmail.lastSyncError
+            ? { lastSyncError: gmail.lastSyncError }
+            : {}),
+        },
+        {
+          source: "outlook",
+          label: "Outlook",
+          connectable: false,
+          status: "unsupported",
+          quickPasteHref: "/dan-nhanh",
+        },
+        {
+          source: "teams",
+          label: "Teams",
+          connectable: false,
+          status: "unsupported",
+          quickPasteHref: "/dan-nhanh",
+        },
+      ];
+
+      return {
+        userId,
+        gmail,
+        sources,
+        filteredCount: filtered.length,
+      };
     },
 
     async getScheduleView(userId: string): Promise<ScheduleView> {
