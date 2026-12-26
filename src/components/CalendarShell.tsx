@@ -1,36 +1,39 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { computeWeekSummaryForRange } from "@/core/rules";
+import {
+  formatVietnamDayMonth,
+  formatVietnamWeekLabel,
+  getVietnamDateString,
+  getVietnamTimeString,
+  getVietnamWeekdayNameFromDateString,
+  getVietnamWeekRangeFromDateString,
+  parseTimeToMinutes,
+  shiftVietnamDateString,
+} from "@/core/time";
 import type {
+  EditScheduleItemPatch,
   HealthStatus,
-  PriorityLevel,
   PublicConnectionSummary,
   ScheduleItemView,
   ScheduleView,
-  SourcePlatform,
   WeekSummary,
 } from "@/core/types";
 import { AppShell } from "./AppShell";
+import { CalendarGrid } from "./CalendarGrid";
 import { DraftSidebar } from "./DraftSidebar";
+import {
+  editItemApi,
+  removeOfficialItemApi,
+  restoreItemApi,
+} from "./item-actions";
+import { OfficialItemModal } from "./OfficialItemModal";
 import { SyncBar } from "./SyncBar";
 
-const PRIORITY_LABELS: Record<PriorityLevel, string> = {
-  high: "Ưu tiên cao",
-  medium: "Ưu tiên vừa",
-  low: "Ưu tiên thấp",
-};
-
-function formatSourceLabel(
-  source: SourcePlatform,
-  viaQuickPaste: boolean
-): string {
-  const base =
-    source === "teams" ? "Teams" : source === "outlook" ? "Outlook" : "Gmail";
-  return viaQuickPaste ? `${base} (dán nhanh)` : base;
-}
-
 export interface CalendarShellProps {
+  serverNowIso?: string;
   vietnamDate: string;
   vietnamTime: string;
   weekDays: string[];
@@ -42,6 +45,22 @@ export interface CalendarShellProps {
   connections?: PublicConnectionSummary[];
   isDemo: boolean;
   health: HealthStatus;
+}
+
+function subscribeDesktopMedia(callback: () => void): () => void {
+  if (typeof window === "undefined") return () => {};
+  const mq = window.matchMedia("(min-width: 768px)");
+  mq.addEventListener("change", callback);
+  return () => mq.removeEventListener("change", callback);
+}
+
+function getDesktopMediaSnapshot(): boolean {
+  if (typeof window === "undefined") return true;
+  return window.matchMedia("(min-width: 768px)").matches;
+}
+
+function getDesktopServerSnapshot(): boolean {
+  return true;
 }
 
 function StorageStatusPill({ health }: { health: HealthStatus }) {
@@ -74,10 +93,9 @@ function StorageStatusPill({ health }: { health: HealthStatus }) {
 }
 
 export function CalendarShell({
+  serverNowIso,
   vietnamDate,
   vietnamTime,
-  weekLabel,
-  weekSummary: initialWeekSummary,
   draftItems: initialDraftItems,
   officialItems: initialOfficialItems,
   ignoredItems: initialIgnoredItems,
@@ -85,17 +103,62 @@ export function CalendarShell({
   isDemo,
   health,
 }: CalendarShellProps) {
+  const isDesktop = useSyncExternalStore(
+    subscribeDesktopMedia,
+    getDesktopMediaSnapshot,
+    getDesktopServerSnapshot
+  );
+
+  const [manualViewMode, setManualViewMode] = useState<"week" | "day" | null>(
+    null
+  );
+  const viewMode: "week" | "day" =
+    manualViewMode ?? (isDesktop ? "week" : "day");
+
+  const [liveNowIso, setLiveNowIso] = useState<string>(
+    () => serverNowIso ?? `${vietnamDate}T${vietnamTime}:00+07:00`
+  );
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      setLiveNowIso(new Date().toISOString());
+    }, 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const nowDate = useMemo(() => new Date(liveNowIso), [liveNowIso]);
+  const todayVietnamDate = useMemo(
+    () => getVietnamDateString(nowDate),
+    [nowDate]
+  );
+  const nowVietnamTimeLabel = useMemo(
+    () => getVietnamTimeString(nowDate),
+    [nowDate]
+  );
+  const nowVietnamMinutes = useMemo(
+    () => parseTimeToMinutes(nowVietnamTimeLabel),
+    [nowVietnamTimeLabel]
+  );
+
+  const [selectedDate, setSelectedDate] = useState<string>(vietnamDate);
   const [draftItems, setDraftItems] =
     useState<ScheduleItemView[]>(initialDraftItems);
   const [officialItems, setOfficialItems] =
     useState<ScheduleItemView[]>(initialOfficialItems);
   const [ignoredItems, setIgnoredItems] =
     useState<ScheduleItemView[]>(initialIgnoredItems);
-  const [weekSummary, setWeekSummary] =
-    useState<WeekSummary>(initialWeekSummary);
+  const [selectedDraftId, setSelectedDraftId] = useState<string | null>(null);
+  const [selectedOfficialId, setSelectedOfficialId] = useState<string | null>(
+    null
+  );
+  const [officialActionBusy, setOfficialActionBusy] = useState(false);
   const [connections, setConnections] =
     useState<PublicConnectionSummary[]>(initialConnections);
   const [mobileDraftOpen, setMobileDraftOpen] = useState(false);
+  const [bannerNotice, setBannerNotice] = useState<{
+    text: string;
+    undoRestoreItemId?: string;
+  } | null>(null);
 
   const gmailConnection = connections.find((c) => c.source === "gmail");
 
@@ -103,15 +166,152 @@ export function CalendarShell({
     setDraftItems(nextView.draftItems);
     setOfficialItems(nextView.officialItems);
     setIgnoredItems(nextView.ignoredItems);
-    setWeekSummary(nextView.weekSummary);
     setConnections(nextView.connections);
+    setLiveNowIso(nextView.serverNowIso);
+  }
+
+  const viewedWeek = useMemo(
+    () => getVietnamWeekRangeFromDateString(selectedDate),
+    [selectedDate]
+  );
+
+  const periodTitle = useMemo(() => {
+    if (viewMode === "week") {
+      return formatVietnamWeekLabel(viewedWeek.weekStart, viewedWeek.weekEnd);
+    }
+    return `${getVietnamWeekdayNameFromDateString(selectedDate)}, ${formatVietnamDayMonth(selectedDate, true)}`;
+  }, [viewMode, viewedWeek.weekStart, viewedWeek.weekEnd, selectedDate]);
+
+  // Deduplicate active items (official + draft) so weekly summary counts match core rules for ANY viewed week
+  const viewedWeekSummary = useMemo(() => {
+    const byId = new Map<string, ScheduleItemView>();
+    for (const item of officialItems) {
+      byId.set(item.id, item);
+    }
+    for (const item of draftItems) {
+      if (!byId.has(item.id)) {
+        byId.set(item.id, item);
+      }
+    }
+    return computeWeekSummaryForRange(
+      Array.from(byId.values()),
+      viewedWeek.weekStart,
+      viewedWeek.weekEnd,
+      nowDate
+    );
+  }, [officialItems, draftItems, viewedWeek.weekStart, viewedWeek.weekEnd, nowDate]);
+
+  const selectedOfficialItem = useMemo(
+    () =>
+      selectedOfficialId
+        ? officialItems.find((item) => item.id === selectedOfficialId) ?? null
+        : null,
+    [selectedOfficialId, officialItems]
+  );
+
+  function handleNavigatePrev() {
+    setSelectedDate((prev) =>
+      shiftVietnamDateString(prev, viewMode === "week" ? -7 : -1)
+    );
+  }
+
+  function handleNavigateNext() {
+    setSelectedDate((prev) =>
+      shiftVietnamDateString(prev, viewMode === "week" ? 7 : 1)
+    );
+  }
+
+  function handleNavigateToday() {
+    setSelectedDate(todayVietnamDate);
+  }
+
+  function handleSelectDraftFromSidebar(itemId: string | null) {
+    setSelectedDraftId(itemId);
+    if (!itemId) return;
+    const target = draftItems.find((item) => item.id === itemId);
+    const targetDate = target?.pendingUpdate?.date ?? target?.date;
+    if (!targetDate) return;
+    if (
+      viewMode === "day"
+        ? targetDate !== selectedDate
+        : !viewedWeek.days.includes(targetDate)
+    ) {
+      setSelectedDate(targetDate);
+    }
+  }
+
+  function handleSelectDraftFromGrid(itemId: string) {
+    setSelectedOfficialId(null);
+    setSelectedDraftId(itemId);
+    setMobileDraftOpen(true);
+  }
+
+  function handleSelectOfficialFromGrid(itemId: string) {
+    setSelectedOfficialId(itemId);
+  }
+
+  async function handleEditOfficial(
+    itemId: string,
+    patch: EditScheduleItemPatch
+  ): Promise<string | null> {
+    if (officialActionBusy) return "Đang xử lý yêu cầu trước đó.";
+    setOfficialActionBusy(true);
+    const res = await editItemApi(itemId, patch);
+    setOfficialActionBusy(false);
+
+    if (!res.ok) {
+      return res.error;
+    }
+
+    handleScheduleUpdated(res.scheduleView);
+    setBannerNotice({
+      text: `Đã cập nhật mục lịch chính thức “${res.item.title}”.`,
+    });
+    return null;
+  }
+
+  async function handleRemoveOfficial(itemId: string): Promise<string | null> {
+    if (officialActionBusy) return "Đang xử lý yêu cầu trước đó.";
+    setOfficialActionBusy(true);
+    const res = await removeOfficialItemApi(itemId);
+    setOfficialActionBusy(false);
+
+    if (!res.ok) {
+      return res.error;
+    }
+
+    handleScheduleUpdated(res.scheduleView);
+    setSelectedOfficialId(null);
+    setBannerNotice({
+      text: `Đã gỡ “${res.item.title}” khỏi Lịch chính thức sang danh sách Đã bỏ qua.`,
+      undoRestoreItemId: res.item.id,
+    });
+    return null;
+  }
+
+  async function handleQuickRestoreFromBanner(itemId: string) {
+    if (officialActionBusy) return;
+    setOfficialActionBusy(true);
+    const res = await restoreItemApi(itemId);
+    setOfficialActionBusy(false);
+
+    if (!res.ok) {
+      setBannerNotice({ text: res.error });
+      return;
+    }
+
+    handleScheduleUpdated(res.scheduleView);
+    setSelectedDraftId(res.item.id);
+    setBannerNotice({
+      text: `Đã khôi phục “${res.item.title}” về Lịch nháp.`,
+    });
   }
   const draftCount = draftItems.length;
   const totalInWeek =
-    weekSummary.pastCount +
-    weekSummary.officialCount +
-    weekSummary.pendingCount +
-    weekSummary.cancelledCount;
+    viewedWeekSummary.pastCount +
+    viewedWeekSummary.officialCount +
+    viewedWeekSummary.pendingCount +
+    viewedWeekSummary.cancelledCount;
 
   const headerRight = (
     <>
@@ -122,7 +322,7 @@ export function CalendarShell({
       />
       <Link
         href="/dan-nhanh"
-        className="inline-flex items-center gap-1.5 rounded-full bg-(--muc) px-4 py-2 text-sm font-semibold text-white transition-opacity hover:opacity-90"
+        className="inline-flex items-center gap-1.5 rounded-full bg-(--muc) px-3.5 py-2 text-xs font-semibold text-white transition-opacity hover:opacity-90 sm:px-4 sm:text-sm"
       >
         <span aria-hidden="true">+</span>
         <span>Dán nhanh</span>
@@ -132,58 +332,164 @@ export function CalendarShell({
 
   return (
     <AppShell title="Lịch" isDemo={isDemo} headerRight={headerRight}>
-      {/* Center Region — Official Schedule List (will be replaced by Week/Day Grid in Ticket #9) */}
-      <main className="flex min-h-0 min-w-0 flex-1 flex-col bg-(--giay)">
-        {/* Sub-header */}
-        <div className="flex flex-wrap items-center justify-between gap-2 px-4 pt-4 md:px-6">
+      {/* Center Region — Variant D Week / Day Calendar */}
+      <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-(--giay)">
+        {/* Sub-header: Period title + Mobile "Chờ duyệt" + Prev/Today/Next + Week/Day switch */}
+        <div className="flex flex-wrap items-center justify-between gap-2 px-4 pt-3 md:px-6 md:pt-4">
           <div className="min-w-0">
             <h2 className="truncate text-lg font-bold tracking-tight text-(--chu) md:text-2xl">
-              {weekLabel}
+              {periodTitle}
             </h2>
             <p className="mt-0.5 text-xs text-(--chi)">
-              Hôm nay: {vietnamDate.split("-").reverse().join("/")} · {vietnamTime} (giờ Việt Nam)
+              Hôm nay: {formatVietnamDayMonth(todayVietnamDate, true)} ·{" "}
+              {nowVietnamTimeLabel} (giờ Việt Nam)
             </p>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Mobile / Tablet Draft Drawer Button with live count badge */}
             <button
               type="button"
               onClick={() => setMobileDraftOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-full border border-dashed border-(--vien-nhap) bg-(--nhap) px-3.5 py-1.5 text-sm font-semibold text-(--chu) xl:hidden"
+              className="inline-flex items-center gap-1.5 rounded-full border border-dashed border-(--vien-nhap) bg-(--nhap) px-3 py-1.5 text-xs font-semibold text-(--chu) transition-opacity hover:opacity-90 sm:px-3.5 sm:text-sm xl:hidden"
             >
               <span>Chờ duyệt</span>
-              <span>{draftCount}</span>
+              <span className="inline-flex min-w-[1.25rem] items-center justify-center rounded-full bg-(--giay) px-1.5 py-0.5 text-[11px] font-bold text-(--chu)">
+                {draftCount}
+              </span>
             </button>
+
+            {/* Segmented Prev / Hôm nay / Next navigation */}
+            <div
+              role="group"
+              aria-label="Điều hướng thời gian"
+              className="inline-flex items-center overflow-hidden rounded-full border border-(--muc) bg-(--giay) text-xs font-semibold text-(--muc)"
+            >
+              <button
+                type="button"
+                onClick={handleNavigatePrev}
+                aria-label={viewMode === "week" ? "Tuần trước" : "Ngày trước"}
+                className="px-2.5 py-1.5 transition-colors hover:bg-(--muc-nhat)"
+              >
+                ‹
+              </button>
+              <button
+                type="button"
+                onClick={handleNavigateToday}
+                className="border-x border-(--muc)/30 px-3 py-1.5 transition-colors hover:bg-(--muc-nhat)"
+              >
+                Hôm nay
+              </button>
+              <button
+                type="button"
+                onClick={handleNavigateNext}
+                aria-label={viewMode === "week" ? "Tuần sau" : "Ngày sau"}
+                className="px-2.5 py-1.5 transition-colors hover:bg-(--muc-nhat)"
+              >
+                ›
+              </button>
+            </div>
+
+            {/* Week / Day view mode switch */}
+            <div
+              role="group"
+              aria-label="Chế độ xem lịch"
+              className="inline-flex items-center overflow-hidden rounded-full border border-(--ke) bg-(--ban) p-0.5 text-xs font-semibold"
+            >
+              <button
+                type="button"
+                aria-pressed={viewMode === "week"}
+                onClick={() => setManualViewMode("week")}
+                className={`rounded-full px-2.5 py-1 transition-colors ${
+                  viewMode === "week"
+                    ? "bg-(--muc) text-white"
+                    : "text-(--chi) hover:text-(--chu)"
+                }`}
+              >
+                Tuần
+              </button>
+              <button
+                type="button"
+                aria-pressed={viewMode === "day"}
+                onClick={() => setManualViewMode("day")}
+                className={`rounded-full px-2.5 py-1 transition-colors ${
+                  viewMode === "day"
+                    ? "bg-(--muc) text-white"
+                    : "text-(--chi) hover:text-(--chu)"
+                }`}
+              >
+                Ngày
+              </button>
+            </div>
           </div>
         </div>
 
-        {/* Weekly Ratio Bar */}
-        <div className="border-b border-(--ke) px-4 py-3 md:px-6">
-          <div className="mb-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs font-medium text-(--chi)">
+        {/* Inline action feedback banner (e.g. after removing an official item) */}
+        {bannerNotice ? (
+          <div
+            role="status"
+            className="mx-4 mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-(--ke) bg-(--muc-nhat) px-3 py-2 text-xs font-medium text-(--chu) md:mx-6"
+          >
+            <span>{bannerNotice.text}</span>
+            <div className="flex items-center gap-2">
+              {bannerNotice.undoRestoreItemId ? (
+                <button
+                  type="button"
+                  disabled={officialActionBusy}
+                  onClick={() =>
+                    void handleQuickRestoreFromBanner(
+                      bannerNotice.undoRestoreItemId!
+                    )
+                  }
+                  className="font-bold text-(--muc) underline underline-offset-2 hover:opacity-80 disabled:opacity-50"
+                >
+                  Khôi phục
+                </button>
+              ) : null}
+              <button
+                type="button"
+                onClick={() => setBannerNotice(null)}
+                aria-label="Đóng thông báo"
+                className="font-bold text-(--chi) hover:text-(--chu)"
+              >
+                ×
+              </button>
+            </div>
+          </div>
+        ) : null}
+
+        {/* Weekly Ratio Progress Bar */}
+        <div
+          aria-label="Tỷ lệ mục lịch trong tuần đang xem"
+          className="shrink-0 px-4 py-3 md:px-6"
+        >
+          <div className="mb-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs font-medium text-(--chi)">
             <span className="inline-flex items-center gap-1.5">
               <span className="h-2.5 w-2.5 rounded-full bg-(--qua)" />
               Đã qua{" "}
-              <strong className="text-(--chu)">{weekSummary.pastCount}</strong>
+              <strong className="text-(--chu)">
+                {viewedWeekSummary.pastCount}
+              </strong>
             </span>
             <span className="inline-flex items-center gap-1.5">
               <span className="h-2.5 w-2.5 rounded-full bg-(--muc)" />
               Chính thức{" "}
               <strong className="text-(--chu)">
-                {weekSummary.officialCount}
+                {viewedWeekSummary.officialCount}
               </strong>
             </span>
             <span className="inline-flex items-center gap-1.5">
-              <span className="h-2.5 w-2.5 rounded-full bg-(--nhap)" />
+              <span className="h-2.5 w-2.5 rounded-full border border-dashed border-(--vien-nhap) bg-(--nhap)" />
               Chờ duyệt{" "}
               <strong className="text-(--chu)">
-                {weekSummary.pendingCount}
+                {viewedWeekSummary.pendingCount}
               </strong>
             </span>
             <span className="inline-flex items-center gap-1.5">
               <span className="h-2.5 w-2.5 rounded-full bg-(--ke)" />
               Đã hủy{" "}
               <strong className="text-(--chu)">
-                {weekSummary.cancelledCount}
+                {viewedWeekSummary.cancelledCount}
               </strong>
             </span>
           </div>
@@ -191,28 +497,28 @@ export function CalendarShell({
           <div className="flex h-2 w-full overflow-hidden rounded-full bg-(--ban)">
             {totalInWeek > 0 ? (
               <>
-                {weekSummary.pastCount > 0 ? (
+                {viewedWeekSummary.pastCount > 0 ? (
                   <div
                     className="bg-(--qua)"
-                    style={{ flexGrow: weekSummary.pastCount }}
+                    style={{ flexGrow: viewedWeekSummary.pastCount }}
                   />
                 ) : null}
-                {weekSummary.officialCount > 0 ? (
+                {viewedWeekSummary.officialCount > 0 ? (
                   <div
                     className="bg-(--muc)"
-                    style={{ flexGrow: weekSummary.officialCount }}
+                    style={{ flexGrow: viewedWeekSummary.officialCount }}
                   />
                 ) : null}
-                {weekSummary.pendingCount > 0 ? (
+                {viewedWeekSummary.pendingCount > 0 ? (
                   <div
                     className="bg-(--nhap)"
-                    style={{ flexGrow: weekSummary.pendingCount }}
+                    style={{ flexGrow: viewedWeekSummary.pendingCount }}
                   />
                 ) : null}
-                {weekSummary.cancelledCount > 0 ? (
+                {viewedWeekSummary.cancelledCount > 0 ? (
                   <div
                     className="bg-(--ke)"
-                    style={{ flexGrow: weekSummary.cancelledCount }}
+                    style={{ flexGrow: viewedWeekSummary.cancelledCount }}
                   />
                 ) : null}
               </>
@@ -220,132 +526,52 @@ export function CalendarShell({
           </div>
         </div>
 
-        {/* Simple Official Schedule List */}
-        <section
-          aria-label="Lịch chính thức"
-          className="min-h-0 flex-1 overflow-y-auto px-4 py-5 md:px-6"
-        >
-          <div className="mx-auto max-w-3xl">
-            <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <h3 className="text-base font-bold text-(--chu)">
-                  Lịch chính thức
-                </h3>
-                <span className="rounded-full bg-(--muc) px-2.5 py-0.5 text-xs font-semibold text-white">
-                  {officialItems.length}
-                </span>
-              </div>
-              <span className="text-xs text-(--chi)">
-                Chỉ hiển thị các mục lịch đã được bạn duyệt
-              </span>
-            </div>
-
-            {officialItems.length === 0 ? (
-              <div className="rounded-xl border border-(--ke) bg-(--ban)/55 p-6 text-center">
-                <p className="text-sm font-semibold text-(--chu)">
-                  Chưa có mục lịch chính thức nào
-                </p>
-                <p className="mx-auto mt-1.5 max-w-md text-xs leading-relaxed text-(--chi)">
-                  Hãy kiểm tra và duyệt các mục chờ duyệt ở cột Lịch nháp bên
-                  phải, hoặc dùng Dán nhanh để thêm thông báo từ Teams hay
-                  Outlook.
-                </p>
-                <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
-                  {draftCount > 0 ? (
-                    <button
-                      type="button"
-                      onClick={() => setMobileDraftOpen(true)}
-                      className="inline-flex items-center rounded-full border border-dashed border-(--vien-nhap) bg-(--nhap) px-4 py-2 text-xs font-semibold text-(--chu) xl:hidden"
-                    >
-                      Mở Lịch nháp ({draftCount})
-                    </button>
-                  ) : null}
-                  <Link
-                    href="/dan-nhanh"
-                    className="inline-flex items-center rounded-full bg-(--muc) px-4 py-2 text-xs font-semibold text-white hover:opacity-90"
-                  >
-                    + Dán nhanh thông báo
-                  </Link>
-                </div>
-              </div>
-            ) : (
-              <ul className="space-y-3">
-                {officialItems.map((item) => {
-                  const firstCitation = item.citations[0];
-                  return (
-                    <li
-                      key={item.id}
-                      className="flex items-start gap-3.5 rounded-xl border border-(--ke) bg-(--giay) p-4 shadow-[0_1px_2px_rgba(44,51,42,0.04)]"
-                    >
-                      <span
-                        aria-hidden="true"
-                        className="mt-1 h-10 w-1.5 shrink-0 rounded-full bg-(--muc)"
-                      />
-                      <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="rounded-full bg-(--muc) px-2.5 py-0.5 text-[11px] font-semibold text-white">
-                            {item.kind === "deadline" ? "Deadline" : "Sự kiện"}
-                          </span>
-                          <span className="rounded-full bg-(--dai) px-2.5 py-0.5 text-[11px] font-semibold text-(--chu)">
-                            {PRIORITY_LABELS[item.priority]}
-                          </span>
-                          {item.needsReview ? (
-                            <span className="rounded-full bg-(--da) px-2.5 py-0.5 text-[11px] font-semibold text-(--vien-nhap)">
-                              Cần xem lại
-                            </span>
-                          ) : null}
-                        </div>
-
-                        <h4 className="mt-2 text-base font-bold text-(--chu)">
-                          {item.title}
-                        </h4>
-
-                        <div className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-(--chi)">
-                          <span className="font-semibold text-(--muc)">
-                            {item.displayTime}
-                          </span>
-                          {item.course ? (
-                            <span>Môn: {item.course}</span>
-                          ) : null}
-                          {item.location ? (
-                            <span>Địa điểm: {item.location}</span>
-                          ) : null}
-                        </div>
-
-                        {firstCitation ? (
-                          <p className="mt-2 text-[11px] text-(--chi)">
-                            Nguồn:{" "}
-                            <span className="font-medium text-(--chu)">
-                              {formatSourceLabel(
-                                firstCitation.source,
-                                firstCitation.viaQuickPaste
-                              )}
-                            </span>
-                            {item.citations.length > 1
-                              ? ` (+${item.citations.length - 1} trích dẫn)`
-                              : ""}
-                          </p>
-                        ) : null}
-                      </div>
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-          </div>
-        </section>
+        {/* Interactive Week / Day Calendar Grid */}
+        <CalendarGrid
+          viewMode={viewMode}
+          weekDays={viewedWeek.days}
+          selectedDate={selectedDate}
+          onSelectDate={(day) => {
+            setSelectedDate(day);
+            if (viewMode === "week") {
+              setManualViewMode("day");
+            }
+          }}
+          todayVietnamDate={todayVietnamDate}
+          nowVietnamMinutes={nowVietnamMinutes}
+          nowVietnamTimeLabel={nowVietnamTimeLabel}
+          officialItems={officialItems}
+          draftItems={draftItems}
+          selectedDraftId={selectedDraftId}
+          onSelectDraft={handleSelectDraftFromGrid}
+          onSelectOfficial={handleSelectOfficialFromGrid}
+        />
       </main>
 
       {/* Right Sidebar — Lịch nháp (Cream #F5F2E9) */}
       <DraftSidebar
         draftItems={draftItems}
         ignoredItems={ignoredItems}
+        selectedItemId={selectedDraftId}
+        onSelectItem={handleSelectDraftFromSidebar}
         onScheduleUpdated={handleScheduleUpdated}
         mobileOpen={mobileDraftOpen}
         onCloseMobile={() => setMobileDraftOpen(false)}
         emptyActionHref="/dan-nhanh"
         emptyActionLabel="Mở Dán nhanh"
       />
+
+      {/* Official Item Detail / Edit / Remove ("Gỡ") Modal */}
+      {selectedOfficialItem ? (
+        <OfficialItemModal
+          key={selectedOfficialItem.id}
+          item={selectedOfficialItem}
+          busy={officialActionBusy}
+          onClose={() => setSelectedOfficialId(null)}
+          onEdit={(patch) => handleEditOfficial(selectedOfficialItem.id, patch)}
+          onRemove={() => handleRemoveOfficial(selectedOfficialItem.id)}
+        />
+      ) : null}
     </AppShell>
   );
 }
