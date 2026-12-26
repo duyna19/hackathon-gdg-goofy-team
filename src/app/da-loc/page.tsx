@@ -77,9 +77,21 @@ export default async function FilteredNoticesPage() {
                       Gửi lúc {formatVietnamTimestamp(notice.sentAt)}
                     </p>
                   </div>
-                  <span className="rounded-full bg-(--ban) px-3 py-1 text-xs font-medium text-(--chi)">
-                    {REASON_LABELS[notice.reason]}
-                  </span>
+                  <div className="flex items-center gap-2">
+                    {notice.webUrl ? (
+                      <a
+                        href={notice.webUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-xs font-semibold text-(--muc) hover:underline"
+                      >
+                        Mở thư gốc ↗
+                      </a>
+                    ) : null}
+                    <span className="rounded-full bg-(--ban) px-3 py-1 text-xs font-medium text-(--chi)">
+                      {REASON_LABELS[notice.reason]}
+                    </span>
+                  </div>
                 </li>
               ))}
             </ul>

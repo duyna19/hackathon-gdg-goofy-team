@@ -5,6 +5,7 @@ import { useState } from "react";
 import type {
   HealthStatus,
   PriorityLevel,
+  PublicConnectionSummary,
   ScheduleItemView,
   ScheduleView,
   SourcePlatform,
@@ -12,6 +13,7 @@ import type {
 } from "@/core/types";
 import { AppShell } from "./AppShell";
 import { DraftSidebar } from "./DraftSidebar";
+import { SyncBar } from "./SyncBar";
 
 const PRIORITY_LABELS: Record<PriorityLevel, string> = {
   high: "Ưu tiên cao",
@@ -37,6 +39,7 @@ export interface CalendarShellProps {
   draftItems: ScheduleItemView[];
   officialItems: ScheduleItemView[];
   ignoredItems: ScheduleItemView[];
+  connections?: PublicConnectionSummary[];
   isDemo: boolean;
   health: HealthStatus;
 }
@@ -78,6 +81,7 @@ export function CalendarShell({
   draftItems: initialDraftItems,
   officialItems: initialOfficialItems,
   ignoredItems: initialIgnoredItems,
+  connections: initialConnections = [],
   isDemo,
   health,
 }: CalendarShellProps) {
@@ -89,15 +93,19 @@ export function CalendarShell({
     useState<ScheduleItemView[]>(initialIgnoredItems);
   const [weekSummary, setWeekSummary] =
     useState<WeekSummary>(initialWeekSummary);
+  const [connections, setConnections] =
+    useState<PublicConnectionSummary[]>(initialConnections);
   const [mobileDraftOpen, setMobileDraftOpen] = useState(false);
+
+  const gmailConnection = connections.find((c) => c.source === "gmail");
 
   function handleScheduleUpdated(nextView: ScheduleView) {
     setDraftItems(nextView.draftItems);
     setOfficialItems(nextView.officialItems);
     setIgnoredItems(nextView.ignoredItems);
     setWeekSummary(nextView.weekSummary);
+    setConnections(nextView.connections);
   }
-
   const draftCount = draftItems.length;
   const totalInWeek =
     weekSummary.pastCount +
@@ -108,6 +116,10 @@ export function CalendarShell({
   const headerRight = (
     <>
       <StorageStatusPill health={health} />
+      <SyncBar
+        connection={gmailConnection}
+        onScheduleUpdated={handleScheduleUpdated}
+      />
       <Link
         href="/dan-nhanh"
         className="inline-flex items-center gap-1.5 rounded-full bg-(--muc) px-4 py-2 text-sm font-semibold text-white transition-opacity hover:opacity-90"
