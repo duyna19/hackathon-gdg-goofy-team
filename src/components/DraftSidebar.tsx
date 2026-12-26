@@ -683,9 +683,14 @@ function DraftDetail({
                       href={citation.webUrl}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="font-semibold text-(--muc) hover:underline"
+                      className="inline-flex items-center gap-1 text-xs font-semibold text-(--muc) hover:underline"
                     >
-                      Mở thư gốc ↗
+                      <span>
+                        {citation.source === "gmail"
+                          ? "Mở thư gốc trong Gmail"
+                          : "Mở thư gốc"}
+                      </span>
+                      <span aria-hidden="true">↗</span>
                     </a>
                   ) : (
                     <span />

@@ -338,7 +338,22 @@ export interface SyncConnectionResult {
   mergedItemIds?: string[];
   filteredCount: number;
   pushSent: boolean;
+  lastSyncedAt?: string;
   error?: string;
+}
+
+export interface ConnectGmailInput {
+  googleSub: string;
+  email: string;
+  name?: string;
+  encryptedRefreshToken: string;
+  encryptedAccessToken?: string;
+  tokenExpiresAt?: string;
+}
+
+export interface ConnectGmailResult {
+  user: UserRecord;
+  connection: ConnectionRecord;
 }
 
 export type QuickPasteSource = "teams" | "outlook";

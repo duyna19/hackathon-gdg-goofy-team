@@ -22,6 +22,9 @@ import {
 } from "./time";
 import type {
   AiExtractedItem,
+  ConnectGmailInput,
+  ConnectGmailResult,
+  ConnectionRecord,
   CoreConfig,
   EditScheduleItemPatch,
   ExistingItemSummary,
@@ -47,10 +50,12 @@ const SYNC_LOCK_TTL_MS = 60_000;
 const INITIAL_FETCH_LIMIT = 50;
 const INCREMENTAL_FETCH_LIMIT = 50;
 const DEFAULT_DEMO_AI_LIMIT = 10;
+const MAX_AI_RETRY_ATTEMPTS = 3;
 
 export interface UniFlowCore {
   checkHealth(): Promise<HealthStatus>;
   startDemoSession(): Promise<UserRecord>;
+  connectGmailAccount(input: ConnectGmailInput): Promise<ConnectGmailResult>;
   getScheduleView(userId: string): Promise<ScheduleView>;
   listFilteredNotices(userId: string): Promise<FilteredNoticeRecord[]>;
   ingestQuickPaste(
@@ -298,6 +303,53 @@ export function createUniFlowCore(
       };
       await deps.store.upsertUser(user);
       return user;
+    },
+
+    async connectGmailAccount(
+      input: ConnectGmailInput
+    ): Promise<ConnectGmailResult> {
+      const googleSub = input.googleSub.trim();
+      const email = input.email.trim();
+      if (!googleSub || !email) {
+        throw new Error("Thiếu thông tin tài khoản Google (sub hoặc email).");
+      }
+
+      const nowIso = deps.clock.now().toISOString();
+      const userId = `google_${googleSub}`;
+      const existingUser = await deps.store.getUser(userId);
+
+      const user: UserRecord = {
+        id: userId,
+        googleSub,
+        email,
+        name: input.name?.trim() || existingUser?.name,
+        isDemo: false,
+        demoAiCalls: existingUser?.demoAiCalls ?? 0,
+        createdAt: existingUser?.createdAt ?? nowIso,
+      };
+      await deps.store.upsertUser(user);
+
+      const existingConnections = await deps.store.getConnections(userId);
+      const existingGmail = existingConnections.find(
+        (c) => c.source === "gmail"
+      );
+
+      const connection: ConnectionRecord = {
+        id: existingGmail?.id ?? `conn_gmail_${googleSub}`,
+        userId,
+        source: "gmail",
+        accountEmail: email,
+        status: "active",
+        encryptedRefreshToken: input.encryptedRefreshToken,
+        encryptedAccessToken: input.encryptedAccessToken,
+        tokenExpiresAt: input.tokenExpiresAt,
+        lastSyncedAt: existingGmail?.lastSyncedAt,
+        lastSyncError: undefined,
+        syncLockedUntil: existingGmail?.syncLockedUntil,
+      };
+      await deps.store.upsertConnection(connection);
+
+      return { user, connection };
     },
 
     async ingestQuickPaste(
@@ -799,10 +851,8 @@ export function createUniFlowCore(
       const nowIso = now.toISOString();
 
       const connections = await deps.store.getConnections(userId);
-      const connection = connections.find(
-        (c) => c.source === source && c.status === "active"
-      );
-      if (!connection) {
+      const connection = connections.find((c) => c.source === source);
+      if (!connection || connection.status === "disconnected") {
         return {
           connectionId: "",
           source,
@@ -811,6 +861,22 @@ export function createUniFlowCore(
           createdItemIds: [],
           filteredCount: 0,
           pushSent: false,
+        };
+      }
+
+      if (connection.status === "expired") {
+        return {
+          connectionId: connection.id,
+          source,
+          status: "error",
+          fetchedCount: 0,
+          createdItemIds: [],
+          filteredCount: 0,
+          pushSent: false,
+          lastSyncedAt: connection.lastSyncedAt,
+          error:
+            connection.lastSyncError ??
+            "Kết nối Gmail đã hết hạn. Vui lòng kết nối lại.",
         };
       }
 
@@ -844,8 +910,11 @@ export function createUniFlowCore(
         });
 
         const unseenNotices: RawNotice[] = [];
+        const seenKeysInBatch = new Set<string>();
         for (const notice of notices) {
           const key = makeNoticeKey(notice.source, notice.externalId);
+          if (seenKeysInBatch.has(key)) continue;
+          seenKeysInBatch.add(key);
           const alreadyProcessed = await deps.store.hasProcessedNotice(
             userId,
             key
@@ -876,15 +945,74 @@ export function createUniFlowCore(
             location: i.location,
           }));
 
-          const rawAiOutput = await deps.aiReader.extractBatch({
-            notices: unseenNotices,
-            existingItems: existingSummaries,
-            nowIso,
-          });
-          const aiOutput = validateAiBatchOutput(
-            rawAiOutput,
-            unseenNotices.map((n) => n.externalId)
-          );
+          let aiOutput;
+          try {
+            const rawAiOutput = await deps.aiReader.extractBatch({
+              notices: unseenNotices,
+              existingItems: existingSummaries,
+              nowIso,
+            });
+            aiOutput = validateAiBatchOutput(
+              rawAiOutput,
+              unseenNotices.map((n) => n.externalId)
+            );
+          } catch (aiErr) {
+            const message =
+              aiErr instanceof Error ? aiErr.message : String(aiErr);
+            let unreadableCount = 0;
+
+            for (const notice of unseenNotices) {
+              const key = makeNoticeKey(notice.source, notice.externalId);
+              const attempts = await deps.store.incrementRetryCount(
+                userId,
+                key,
+                message
+              );
+              if (attempts >= MAX_AI_RETRY_ATTEMPTS) {
+                unreadableCount += 1;
+                await deps.store.addFilteredNotice({
+                  id: globalThis.crypto.randomUUID(),
+                  userId,
+                  noticeKey: key,
+                  source: notice.source,
+                  externalId: notice.externalId,
+                  sentAt: notice.sentAt,
+                  reason: "unreadable",
+                  webUrl: notice.webUrl,
+                });
+                await deps.store.markNoticeProcessed(userId, {
+                  userId,
+                  noticeKey: key,
+                  source: notice.source,
+                  externalId: notice.externalId,
+                  sentAt: notice.sentAt,
+                  outcome: "unreadable",
+                });
+                await deps.store.clearRetryCount(userId, key);
+              }
+            }
+
+            const latestConn =
+              (await deps.store.getConnections(userId)).find(
+                (c) => c.id === connection.id
+              ) ?? connection;
+            await deps.store.upsertConnection({
+              ...latestConn,
+              lastSyncError: message,
+            });
+
+            return {
+              connectionId: connection.id,
+              source,
+              status: "error",
+              fetchedCount: notices.length,
+              createdItemIds: [],
+              filteredCount: unreadableCount,
+              pushSent: false,
+              lastSyncedAt: connection.lastSyncedAt,
+              error: message,
+            };
+          }
 
           const byExternalId = new Map(
             aiOutput.results.map((r) => [r.externalId, r])
@@ -893,6 +1021,7 @@ export function createUniFlowCore(
 
           for (const notice of unseenNotices) {
             const key = makeNoticeKey(notice.source, notice.externalId);
+            await deps.store.clearRetryCount(userId, key);
             const result = byExternalId.get(notice.externalId);
 
             if (!result || !result.hasSchedule || result.items.length === 0) {
@@ -992,8 +1121,12 @@ export function createUniFlowCore(
           }
         }
 
+        const latestConn =
+          (await deps.store.getConnections(userId)).find(
+            (c) => c.id === connection.id
+          ) ?? connection;
         await deps.store.upsertConnection({
-          ...connection,
+          ...latestConn,
           lastSyncedAt: nowIso,
           lastSyncError: undefined,
         });
@@ -1023,11 +1156,23 @@ export function createUniFlowCore(
           ...(mergedItemIds.length > 0 ? { mergedItemIds } : {}),
           filteredCount,
           pushSent,
+          lastSyncedAt: nowIso,
         };
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
+        const isExpired =
+          typeof err === "object" &&
+          err !== null &&
+          "code" in err &&
+          (err as { code?: unknown }).code === "CONNECTION_EXPIRED";
+
+        const latestConn =
+          (await deps.store.getConnections(userId)).find(
+            (c) => c.id === connection.id
+          ) ?? connection;
         await deps.store.upsertConnection({
-          ...connection,
+          ...latestConn,
+          status: isExpired ? "expired" : latestConn.status,
           lastSyncError: message,
         });
         return {
@@ -1038,6 +1183,7 @@ export function createUniFlowCore(
           createdItemIds: [],
           filteredCount: 0,
           pushSent: false,
+          lastSyncedAt: connection.lastSyncedAt,
           error: message,
         };
       } finally {
