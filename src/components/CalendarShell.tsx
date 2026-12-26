@@ -2,9 +2,15 @@
 
 import Link from "next/link";
 import { useState } from "react";
-import type { HealthStatus, ScheduleItemView, WeekSummary } from "@/core/types";
+import type {
+  HealthStatus,
+  PublicConnectionSummary,
+  ScheduleItemView,
+  WeekSummary,
+} from "@/core/types";
 import { AppShell } from "./AppShell";
 import { DraftSidebar } from "./DraftSidebar";
+import { SyncBar } from "./SyncBar";
 
 const DAY_LABELS_FULL = [
   "Thứ Hai",
@@ -28,6 +34,7 @@ export interface CalendarShellProps {
   weekLabel: string;
   weekSummary: WeekSummary;
   draftItems: ScheduleItemView[];
+  connections?: PublicConnectionSummary[];
   isDemo: boolean;
   health: HealthStatus;
 }
@@ -90,6 +97,7 @@ export function CalendarShell({
   weekLabel,
   weekSummary,
   draftItems,
+  connections = [],
   isDemo,
   health,
 }: CalendarShellProps) {
@@ -97,6 +105,7 @@ export function CalendarShell({
   const [selectedDayIdx, setSelectedDayIdx] = useState<number>(todayIdx);
   const [mobileDraftOpen, setMobileDraftOpen] = useState(false);
 
+  const gmailConnection = connections.find((c) => c.source === "gmail");
   const draftCount = draftItems.length;
   const selectedDate = weekDays[selectedDayIdx] ?? vietnamDate;
   const nowOffsetPx = getCurrentTimeOffsetPx(vietnamTime);
@@ -109,6 +118,7 @@ export function CalendarShell({
   const headerRight = (
     <>
       <StorageStatusPill health={health} />
+      <SyncBar connection={gmailConnection} />
       <Link
         href="/dan-nhanh"
         className="inline-flex items-center gap-1.5 rounded-full bg-(--muc) px-4 py-2 text-sm font-semibold text-white transition-opacity hover:opacity-90"

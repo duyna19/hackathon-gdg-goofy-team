@@ -3,6 +3,7 @@ import { getServerCore } from "@/adapters/runtime";
 import { getServerSession } from "@/adapters/session";
 import { AppShell } from "@/components/AppShell";
 import { LandingView } from "@/components/LandingView";
+import { formatVietnamTimestamp } from "@/core/time";
 
 export const dynamic = "force-dynamic";
 
@@ -13,7 +14,13 @@ export default async function SourcesPage() {
   }
 
   const core = getServerCore();
-  const health = await core.checkHealth();
+  const [health, scheduleView] = await Promise.all([
+    core.checkHealth(),
+    core.getScheduleView(session.userId),
+  ]);
+  const gmailConnection = scheduleView.connections.find(
+    (c) => c.source === "gmail"
+  );
 
   return (
     <AppShell
@@ -78,13 +85,40 @@ export default async function SourcesPage() {
               <div className="flex flex-wrap items-center justify-between gap-2 py-3">
                 <div>
                   <p className="font-semibold text-(--chu)">Gmail</p>
-                  <p className="text-xs text-(--chi)">
-                    Kết nối chỉ đọc và đồng bộ nền qua máy chủ.
-                  </p>
+                  {gmailConnection ? (
+                    <p className="text-xs text-(--chi)">
+                      {gmailConnection.accountEmail}
+                      {gmailConnection.lastSyncedAt
+                        ? ` · Đồng bộ lúc ${formatVietnamTimestamp(gmailConnection.lastSyncedAt)}`
+                        : " · Chưa đồng bộ"}
+                    </p>
+                  ) : (
+                    <p className="text-xs text-(--chi)">
+                      Kết nối chỉ đọc và đồng bộ nền qua máy chủ.
+                    </p>
+                  )}
                 </div>
-                <span className="rounded-full bg-(--ban) px-3 py-1 text-xs font-medium text-(--chi)">
-                  Chưa kết nối
-                </span>
+                {gmailConnection ? (
+                  gmailConnection.status === "expired" ? (
+                    <a
+                      href="/api/auth/gmail/start"
+                      className="rounded-full border border-(--do) bg-(--do-nhat) px-3.5 py-1 text-xs font-semibold text-(--do)"
+                    >
+                      Hết hạn · Kết nối lại
+                    </a>
+                  ) : (
+                    <span className="rounded-full bg-(--muc-nhat) px-3 py-1 text-xs font-semibold text-(--muc)">
+                      Đang hoạt động
+                    </span>
+                  )
+                ) : (
+                  <a
+                    href="/api/auth/gmail/start"
+                    className="rounded-full bg-(--muc) px-3.5 py-1 text-xs font-semibold text-white"
+                  >
+                    Kết nối Gmail
+                  </a>
+                )}
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-2 py-3">

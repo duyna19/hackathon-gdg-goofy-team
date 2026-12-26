@@ -262,6 +262,20 @@ function DraftDetail({
                 </dd>
               </div>
             </dl>
+
+            {citation.webUrl ? (
+              <div className="mt-2.5 border-t border-(--ke) pt-2">
+                <a
+                  href={citation.webUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-xs font-semibold text-(--muc) hover:underline"
+                >
+                  <span>Mở thư gốc trong Gmail</span>
+                  <span aria-hidden="true">↗</span>
+                </a>
+              </div>
+            ) : null}
           </div>
         ))}
       </section>
