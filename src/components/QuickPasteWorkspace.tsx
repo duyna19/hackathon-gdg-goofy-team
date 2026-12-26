@@ -145,18 +145,33 @@ export function QuickPasteWorkspace({
       } else if (result.status === "duplicate") {
         setText("");
         setSender("");
-        const firstMergedDraft = result.mergedItems?.find(
-          (item) => item.status === "pending_review"
-        );
-        if (firstMergedDraft) {
-          setSelectedItemId(firstMergedDraft.id);
+        const firstActionable =
+          result.updatedItems?.[0] ??
+          result.mergedItems?.find(
+            (item) =>
+              item.status === "pending_review" || Boolean(item.pendingUpdate)
+          );
+        if (firstActionable) {
+          setSelectedItemId(firstActionable.id);
         }
+        const hasPendingUpdate = Boolean(
+          result.updatedItems?.some((item) => Boolean(item.pendingUpdate))
+        );
+        const hasDraftUpdate = Boolean(
+          result.updatedItems?.some(
+            (item) => item.status === "pending_review"
+          )
+        );
         setFeedback({
-          tone: "info",
+          tone: result.updatedItems?.length ? "success" : "info",
           title: result.message,
-          detail: firstMergedDraft
-            ? "Trích dẫn mới đã được gộp vào mục hiện có. Nếu AI gộp nhầm, bạn có thể bấm Tách ở phần trích dẫn."
-            : "Mục lịch giữ nguyên trạng thái hiện tại và không tạo mục trùng mới.",
+          detail: hasPendingUpdate
+            ? "Bản cập nhật đã xuất hiện ở cột Lịch nháp bên phải với giá trị cũ → mới để bạn duyệt hoặc chọn Giữ như cũ."
+            : hasDraftUpdate
+              ? "Mục lịch nháp đã được cập nhật trực tiếp ở cột bên phải kèm nhãn thay đổi."
+              : firstActionable
+                ? "Trích dẫn mới đã được gộp vào mục hiện có. Nếu AI gộp nhầm, bạn có thể bấm Tách ở phần trích dẫn."
+                : "Mục lịch giữ nguyên trạng thái hiện tại và không tạo mục trùng mới.",
         });
       } else if (
         result.status === "filtered_no_schedule" ||

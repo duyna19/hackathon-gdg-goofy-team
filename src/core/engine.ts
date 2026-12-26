@@ -1,5 +1,7 @@
 import type { CoreDependencies } from "./ports";
 import {
+  applyPendingUpdateApproval,
+  applyPendingUpdateDismissal,
   applyScheduleItemEdit,
   buildItemFromExtraction,
   computeConflicts,
@@ -7,6 +9,7 @@ import {
   computeWeekSummaryForRange,
   filterAndNormalizeExtractedItems,
   findExistingSplitOwnerItem,
+  getDraftUrgencyKey,
   hasAnySplitBlockForNotice,
   isSplitBlockedForItem,
   isValidCalendarDate,
@@ -134,25 +137,35 @@ function computeWeekSummary(
 
 function buildPushPayload(items: ScheduleItem[]): PushPayload {
   const sorted = [...items].sort((a, b) => {
-    const keyA = a.date ? `${a.date}T${a.startTime ?? "00:00"}` : "9999-99-99";
-    const keyB = b.date ? `${b.date}T${b.startTime ?? "00:00"}` : "9999-99-99";
+    const keyA = getDraftUrgencyKey(a) || "9999-99-99";
+    const keyB = getDraftUrgencyKey(b) || "9999-99-99";
     return keyA.localeCompare(keyB);
   });
 
   const earliest = sorted[0];
   const remaining = sorted.length - 1;
-  const datePart = earliest.date ? formatVietnamDayMonth(earliest.date) : "Chưa có ngày";
-  const timePart = earliest.startTime
-    ? earliest.endTime
-      ? `${earliest.startTime}–${earliest.endTime}`
-      : earliest.startTime
-    : earliest.kind === "deadline" && earliest.date
+  const effectiveDate = earliest.pendingUpdate?.date ?? earliest.date;
+  const effectiveStart = earliest.pendingUpdate?.startTime ?? earliest.startTime;
+  const effectiveEnd = earliest.pendingUpdate?.endTime ?? earliest.endTime;
+  const isCancel =
+    earliest.pendingUpdate?.isCancelled === true || earliest.isCancelled;
+
+  const datePart = effectiveDate
+    ? formatVietnamDayMonth(effectiveDate)
+    : "Chưa có ngày";
+  const timePart = effectiveStart
+    ? effectiveEnd
+      ? `${effectiveStart}–${effectiveEnd}`
+      : effectiveStart
+    : earliest.kind === "deadline" && effectiveDate
       ? `Trước ${datePart}`
       : "";
 
-  const scheduleSummary = timePart
-    ? `${timePart}, ${datePart}`
-    : datePart;
+  const scheduleSummary = isCancel
+    ? `Báo hủy · ${timePart ? `${timePart}, ${datePart}` : datePart}`
+    : timePart
+      ? `${timePart}, ${datePart}`
+      : datePart;
   const body =
     remaining > 0
       ? `${scheduleSummary} (+${remaining} việc mới cần duyệt)`
@@ -172,6 +185,7 @@ interface BatchIngestionState {
   dirtyItemIds: Set<string>;
   createdItemIds: Set<string>;
   mergedItemIds: Set<string>;
+  updatedItemIds: Set<string>;
 }
 
 function createBatchIngestionState(
@@ -185,6 +199,7 @@ function createBatchIngestionState(
     dirtyItemIds: new Set(),
     createdItemIds: new Set(),
     mergedItemIds: new Set(),
+    updatedItemIds: new Set(),
   };
 }
 
@@ -257,6 +272,9 @@ function applyExtractedItemToBatch(
     state.dirtyItemIds.add(targetId);
     if (!state.createdItemIds.has(targetId)) {
       state.mergedItemIds.add(targetId);
+      if (merged.updatedForNotification) {
+        state.updatedItemIds.add(targetId);
+      }
     }
     if (batchGroupKey) {
       state.batchGroupToItemId.set(batchGroupKey, targetId);
@@ -435,6 +453,7 @@ export function createUniFlowCore(
         startTime: i.startTime,
         endTime: i.endTime,
         location: i.location,
+        isCancelled: i.isCancelled,
       }));
 
       let validatedOutput;
@@ -554,6 +573,9 @@ export function createUniFlowCore(
       const mergedItems = Array.from(batchState.mergedItemIds)
         .map((id) => batchState.itemsById.get(id))
         .filter((item): item is ScheduleItem => Boolean(item));
+      const updatedItems = Array.from(batchState.updatedItemIds)
+        .map((id) => batchState.itemsById.get(id))
+        .filter((item): item is ScheduleItem => Boolean(item));
 
       const onlyDuplicates = createdItems.length === 0 && mergedItems.length > 0;
 
@@ -563,7 +585,10 @@ export function createUniFlowCore(
         source: notice.source,
         externalId: notice.externalId,
         sentAt: notice.sentAt,
-        outcome: onlyDuplicates ? "duplicate" : "extracted",
+        outcome:
+          createdItems.length > 0 || updatedItems.length > 0
+            ? "extracted"
+            : "duplicate",
       });
 
       const conflictsById = computeConflicts(
@@ -579,6 +604,11 @@ export function createUniFlowCore(
           toScheduleItemView(item, now, conflictsById.get(item.id))
         )
       );
+      const updatedViews = sortDraftByUrgency(
+        updatedItems.map((item) =>
+          toScheduleItemView(item, now, conflictsById.get(item.id))
+        )
+      );
       const pastSuffix =
         filteredPastCount > 0
           ? ` (đã bỏ qua ${filteredPastCount} việc đã qua)`
@@ -586,13 +616,26 @@ export function createUniFlowCore(
 
       if (onlyDuplicates) {
         const allIgnored = mergedViews.every((i) => i.status === "ignored");
+        const hasPendingUpdate = updatedViews.some((i) =>
+          Boolean(i.pendingUpdate)
+        );
+        const hasCancellation = updatedViews.some(
+          (i) => i.pendingUpdate?.isCancelled || i.isCancelled
+        );
         const message = allIgnored
           ? `Thông báo trùng với mục đã bỏ qua nên không hiện lại trong Lịch nháp${pastSuffix}.`
-          : `Thông báo trùng — đã gộp trích dẫn vào ${mergedViews.length} mục lịch hiện có${pastSuffix}.`;
+          : updatedViews.length > 0
+            ? hasCancellation
+              ? `Đã ghi nhận báo hủy vào Lịch nháp${pastSuffix}.`
+              : hasPendingUpdate
+                ? `Đã tạo bản cập nhật cho ${updatedViews.length} mục lịch đã duyệt trong Lịch nháp${pastSuffix}.`
+                : `Đã cập nhật trực tiếp ${updatedViews.length} mục lịch nháp${pastSuffix}.`
+            : `Thông báo trùng — đã gộp trích dẫn vào ${mergedViews.length} mục lịch hiện có${pastSuffix}.`;
         return {
           status: "duplicate",
           createdItems: [],
           mergedItems: mergedViews,
+          ...(updatedViews.length > 0 ? { updatedItems: updatedViews } : {}),
           filteredPastCount,
           remainingDemoAiCalls,
           message,
@@ -603,6 +646,7 @@ export function createUniFlowCore(
         status: "extracted",
         createdItems: createdViews,
         ...(mergedViews.length > 0 ? { mergedItems: mergedViews } : {}),
+        ...(updatedViews.length > 0 ? { updatedItems: updatedViews } : {}),
         filteredPastCount,
         remainingDemoAiCalls,
         message: `Đã trích xuất ${createdViews.length} mục lịch vào Lịch nháp${pastSuffix}.`,
@@ -622,6 +666,37 @@ export function createUniFlowCore(
         };
       }
 
+      const now = deps.clock.now();
+      const nowIso = now.toISOString();
+
+      // Case 1: Approving a pending update / cancellation on an already-approved item
+      if (item.status === "approved" && item.pendingUpdate) {
+        const currentView = toScheduleItemView(item, now);
+        if (!currentView.canApprove) {
+          return {
+            ok: false,
+            code: "not_approvable",
+            error:
+              currentView.missingReason ??
+              "Còn thiếu thông tin bắt buộc trước khi duyệt bản cập nhật.",
+            missingFields: currentView.missingFields,
+          };
+        }
+
+        const applied = applyPendingUpdateApproval(item, nowIso);
+        await deps.store.saveItems(userId, [applied]);
+        const allItems = await deps.store.listItems(userId);
+        const conflictsById = computeConflicts(allItems);
+        return {
+          ok: true,
+          item: toScheduleItemView(
+            applied,
+            now,
+            conflictsById.get(applied.id)
+          ),
+        };
+      }
+
       if (item.status !== "pending_review") {
         return {
           ok: false,
@@ -633,7 +708,6 @@ export function createUniFlowCore(
         };
       }
 
-      const now = deps.clock.now();
       const currentView = toScheduleItemView(item, now);
       if (!currentView.canApprove) {
         return {
@@ -646,11 +720,12 @@ export function createUniFlowCore(
         };
       }
 
-      const nowIso = now.toISOString();
       const approved: ScheduleItem = {
         ...item,
         status: "approved",
         isNew: false,
+        draftChangeNote: undefined,
+        recentlyChangedFields: undefined,
         updatedAt: nowIso,
       };
 
@@ -718,16 +793,29 @@ export function createUniFlowCore(
         };
       }
 
+      const now = deps.clock.now();
+      const nowIso = now.toISOString();
+
+      // Dismissing a pending update on an approved item ("Giữ như cũ")
+      if (item.status === "approved" && item.pendingUpdate) {
+        const kept = applyPendingUpdateDismissal(item, nowIso);
+        await deps.store.saveItems(userId, [kept]);
+        const allItems = await deps.store.listItems(userId);
+        const conflictsById = computeConflicts(allItems);
+        return {
+          ok: true,
+          item: toScheduleItemView(kept, now, conflictsById.get(kept.id)),
+        };
+      }
+
       if (item.status !== "pending_review") {
         return {
           ok: false,
           code: "invalid_state",
-          error: "Chỉ có thể bỏ qua mục lịch đang chờ duyệt trong Lịch nháp.",
+          error: "Chỉ có thể bỏ qua mục lịch hoặc bản cập nhật đang chờ duyệt trong Lịch nháp.",
         };
       }
 
-      const now = deps.clock.now();
-      const nowIso = now.toISOString();
       const ignored: ScheduleItem = {
         ...item,
         status: "ignored",
@@ -1239,6 +1327,7 @@ export function createUniFlowCore(
         }
 
         const createdItems: ScheduleItem[] = [];
+        const updatedItems: ScheduleItem[] = [];
         const mergedItemIds: string[] = [];
         let filteredCount = 0;
 
@@ -1257,6 +1346,7 @@ export function createUniFlowCore(
             startTime: i.startTime,
             endTime: i.endTime,
             location: i.location,
+            isCancelled: i.isCancelled,
           }));
 
           let aiOutput;
@@ -1430,6 +1520,10 @@ export function createUniFlowCore(
             const item = batchState.itemsById.get(id);
             if (item) createdItems.push(item);
           }
+          for (const id of batchState.updatedItemIds) {
+            const item = batchState.itemsById.get(id);
+            if (item) updatedItems.push(item);
+          }
           for (const id of batchState.mergedItemIds) {
             mergedItemIds.push(id);
           }
@@ -1446,10 +1540,11 @@ export function createUniFlowCore(
         });
 
         let pushSent = false;
-        if (createdItems.length > 0) {
+        const pushItems = [...createdItems, ...updatedItems];
+        if (pushItems.length > 0) {
           const subscriptions = await deps.store.listPushSubscriptions(userId);
           if (subscriptions.length > 0) {
-            const payload = buildPushPayload(createdItems);
+            const payload = buildPushPayload(pushItems);
             for (const sub of subscriptions) {
               const sendRes = await deps.pushSender.send(sub, payload);
               if (sendRes.ok) {
@@ -1468,6 +1563,9 @@ export function createUniFlowCore(
           fetchedCount: notices.length,
           createdItemIds: createdItems.map((i) => i.id),
           ...(mergedItemIds.length > 0 ? { mergedItemIds } : {}),
+          ...(updatedItems.length > 0
+            ? { updatedItemIds: updatedItems.map((i) => i.id) }
+            : {}),
           filteredCount,
           pushSent,
           lastSyncedAt: nowIso,

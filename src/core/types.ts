@@ -117,8 +117,11 @@ export interface PendingUpdate {
   endTime?: string;
   location?: string;
   isCancelled?: boolean;
+  changedFields?: TrackableField[];
+  fieldTimestamps?: Partial<Record<TrackableField, FieldTimestamp>>;
   detectedAt: string; // ISO-8601
   sourceNoticeKey: string;
+  sourceNoticeSentAt?: string;
   summaryNote?: string;
 }
 
@@ -146,6 +149,7 @@ export interface ScheduleItem {
   isRecurring: boolean;
   isNew: boolean;
   draftChangeNote?: string;
+  recentlyChangedFields?: TrackableField[];
   reviewReasons: ReviewReason[];
   citations: Citation[];
   fieldTimestamps: Partial<Record<FieldTimestampKey, FieldTimestamp>>;
@@ -177,6 +181,7 @@ export interface ExistingItemSummary {
   startTime?: string;
   endTime?: string;
   location?: string;
+  isCancelled?: boolean;
 }
 
 export interface AiExtractedItem {
@@ -293,6 +298,7 @@ export interface ScheduleItemView extends ScheduleItem {
   displayTime: string;
   isPast: boolean;
   needsReview: boolean;
+  recentlyChangedFields: TrackableField[];
   userEditedFields: EditableScheduleField[];
   conflicts: ConflictRef[];
 }
@@ -342,6 +348,7 @@ export interface SyncConnectionResult {
   fetchedCount: number;
   createdItemIds: string[];
   mergedItemIds?: string[];
+  updatedItemIds?: string[];
   filteredCount: number;
   pushSent: boolean;
   lastSyncedAt?: string;
@@ -405,6 +412,7 @@ export interface QuickPasteResult {
     | "ai_error";
   createdItems: ScheduleItemView[];
   mergedItems?: ScheduleItemView[];
+  updatedItems?: ScheduleItemView[];
   filteredPastCount: number;
   remainingDemoAiCalls?: number;
   message: string;

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState, type FormEvent } from "react";
+import { formatScheduleDisplayTime } from "@/core/rules";
 import { formatVietnamTimestamp } from "@/core/time";
 import type {
   EditScheduleItemPatch,
@@ -207,7 +208,7 @@ export function OfficialItemModal({
               ) : null}
               {item.isCancelled ? (
                 <span className="rounded-full bg-(--do-nhat) px-2.5 py-0.5 text-[11px] font-semibold text-(--do)">
-                  Đã hủy
+                  đã hủy
                 </span>
               ) : item.isPast ? (
                 <span className="rounded-full bg-(--qua) px-2.5 py-0.5 text-[11px] font-semibold text-(--chi)">
@@ -423,11 +424,37 @@ export function OfficialItemModal({
             </form>
           ) : (
             <div className="space-y-4">
+              {item.pendingUpdate ? (
+                <div
+                  role="status"
+                  className={`rounded-lg border px-3 py-2.5 text-xs ${
+                    item.pendingUpdate.isCancelled
+                      ? "border-(--do)/40 bg-(--do-nhat) text-(--do)"
+                      : "border-dashed border-(--vien-nhap) bg-(--da) text-(--chu)"
+                  }`}
+                >
+                  <p className="font-bold">
+                    {item.pendingUpdate.isCancelled
+                      ? "Đang có báo hủy chờ duyệt trong Lịch nháp"
+                      : "Đang có bản cập nhật chờ duyệt trong Lịch nháp"}
+                  </p>
+                  <p className="mt-0.5 opacity-90">
+                    Lịch chính thức bên dưới vẫn giữ nguyên cho đến khi bạn duyệt
+                    hoặc chọn “Giữ như cũ” ở cột Lịch nháp.
+                  </p>
+                </div>
+              ) : null}
+
               <dl className="space-y-2 text-sm">
                 <div className="flex items-start justify-between gap-3">
                   <dt className="text-xs text-(--chi)">Thời gian</dt>
                   <dd className="text-right font-semibold text-(--chu)">
-                    {item.displayTime}
+                    {formatScheduleDisplayTime({
+                      kind: item.kind,
+                      date: item.date,
+                      startTime: item.startTime,
+                      endTime: item.endTime,
+                    })}
                   </dd>
                 </div>
                 {item.kind === "event" && !item.endTime ? (

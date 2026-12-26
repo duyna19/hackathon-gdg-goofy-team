@@ -36,7 +36,10 @@ interface PositionedEventBlock {
     | "official_past"
     | "official_cancelled"
     | "official_old_slot"
+    | "update_proposed"
+    | "update_cancel"
     | "draft";
+  badgeLabel?: string;
   date: string;
   startTime: string;
   endTime?: string;
@@ -199,6 +202,19 @@ function buildCalendarProjections(
     }
 
     // Event
+    const pending = item.pendingUpdate;
+    const pendingIsCancel = pending?.isCancelled === true;
+    const pendingChangesDateTime = Boolean(
+      pending &&
+        !pendingIsCancel &&
+        (pending.date !== undefined ||
+          pending.startTime !== undefined ||
+          pending.endTime !== undefined)
+    );
+    const pendingLocationOnly = Boolean(
+      pending && !pendingIsCancel && !pendingChangesDateTime && pending.location
+    );
+
     if (item.date && item.startTime) {
       const startMin = parseTimeToMinutes(item.startTime);
       const missingEndTime = !item.endTime;
@@ -206,39 +222,80 @@ function buildCalendarProjections(
         ? Math.max(startMin + 15, parseTimeToMinutes(item.endTime))
         : Math.min(24 * 60, startMin + MISSING_END_DURATION_MIN);
 
-      const variant = item.pendingUpdate
-        ? "official_old_slot"
-        : item.isCancelled
-          ? "official_cancelled"
-          : item.isPast
-            ? "official_past"
-            : "official_active";
+      if (pendingIsCancel) {
+        events.push({
+          key: `official:${item.id}`,
+          item,
+          variant: "update_cancel",
+          badgeLabel: "Báo hủy",
+          date: item.date,
+          startTime: item.startTime,
+          endTime: item.endTime,
+          startMin,
+          endMin,
+          missingEndTime,
+          location: item.location,
+          hasConflict: false,
+          conflicts: [],
+          isSelected: selectedDraftId === item.id,
+        });
+      } else if (pendingLocationOnly && pending) {
+        events.push({
+          key: `official:${item.id}`,
+          item,
+          variant: "update_proposed",
+          badgeLabel: "Đổi địa điểm",
+          date: item.date,
+          startTime: item.startTime,
+          endTime: item.endTime,
+          startMin,
+          endMin,
+          missingEndTime,
+          location: pending.location,
+          hasConflict: item.conflicts.length > 0,
+          conflicts: item.conflicts,
+          isSelected: selectedDraftId === item.id,
+        });
+      } else {
+        const variant = pendingChangesDateTime
+          ? "official_old_slot"
+          : item.isCancelled
+            ? "official_cancelled"
+            : item.isPast
+              ? "official_past"
+              : "official_active";
 
-      const isOldSlot = variant === "official_old_slot";
-      const slotConflicts = isOldSlot ? [] : item.conflicts;
+        const isOldSlot = variant === "official_old_slot";
+        const slotConflicts = isOldSlot ? [] : item.conflicts;
 
-      events.push({
-        key: `official:${item.id}`,
-        item,
-        variant,
-        date: item.date,
-        startTime: item.startTime,
-        endTime: item.endTime,
-        startMin,
-        endMin,
-        missingEndTime,
-        location: item.location,
-        hasConflict: slotConflicts.length > 0,
-        conflicts: slotConflicts,
-        isSelected: false,
-      });
+        events.push({
+          key: `official:${item.id}`,
+          item,
+          variant,
+          badgeLabel: pendingChangesDateTime
+            ? "Giờ cũ"
+            : item.isCancelled
+              ? "đã hủy"
+              : undefined,
+          date: item.date,
+          startTime: item.startTime,
+          endTime: item.endTime,
+          startMin,
+          endMin,
+          missingEndTime,
+          location: item.location,
+          hasConflict: slotConflicts.length > 0,
+          conflicts: slotConflicts,
+          isSelected: false,
+        });
+      }
     }
 
-    if (item.pendingUpdate && !item.pendingUpdate.isCancelled) {
-      const newDate = item.pendingUpdate.date ?? item.date;
-      const newStart = item.pendingUpdate.startTime ?? item.startTime;
-      const newEnd = item.pendingUpdate.endTime ?? item.endTime;
-      const newLoc = item.pendingUpdate.location ?? item.location;
+    if (pendingChangesDateTime && pending) {
+      const newDate = pending.date ?? item.date;
+      const newStart = pending.startTime ?? item.startTime;
+      const newEnd = pending.endTime ?? item.endTime;
+      const newLoc = pending.location ?? item.location;
 
       if (newDate && newStart) {
         const startMin = parseTimeToMinutes(newStart);
@@ -250,7 +307,8 @@ function buildCalendarProjections(
         events.push({
           key: `update:${item.id}`,
           item,
-          variant: "draft",
+          variant: "update_proposed",
+          badgeLabel: "Giờ mới đề xuất",
           date: newDate,
           startTime: newStart,
           endTime: newEnd,
@@ -682,15 +740,27 @@ export function CalendarGrid({
                       const widthPct = 100 / block.colCount;
                       const leftPct = block.colIndex * widthPct;
 
-                      const isDraft = block.variant === "draft";
+                      const isDraftLike =
+                        block.variant === "draft" ||
+                        block.variant === "update_proposed" ||
+                        block.variant === "update_cancel";
                       const opensDraftSidebar =
-                        isDraft || block.variant === "official_old_slot";
+                        isDraftLike || block.variant === "official_old_slot";
                       const timeText = block.endTime
                         ? `${block.startTime}–${block.endTime}`
                         : `${block.startTime} – ?`;
 
                       let blockClasses = "";
-                      if (block.variant === "draft") {
+                      if (block.variant === "update_cancel") {
+                        blockClasses = `border-[1.5px] border-dashed border-(--do) bg-(--do-nhat) text-(--chu) ${
+                          block.isSelected
+                            ? "z-10 ring-2 ring-(--do) ring-offset-1 ring-offset-(--giay)"
+                            : ""
+                        }`;
+                      } else if (
+                        block.variant === "draft" ||
+                        block.variant === "update_proposed"
+                      ) {
                         blockClasses = `border-[1.5px] border-dashed ${
                           block.hasConflict || block.item.isCancelled
                             ? "border-(--do)"
@@ -705,7 +775,7 @@ export function CalendarGrid({
                           "border border-(--ke) bg-(--giay) text-(--chi) line-through opacity-85";
                       } else if (block.variant === "official_cancelled") {
                         blockClasses =
-                          "border border-(--ke) bg-(--ban) text-(--chi)";
+                          "border border-(--do)/40 bg-(--ban) text-(--chi)";
                       } else if (block.variant === "official_past") {
                         blockClasses = `border border-(--ke) bg-(--qua) text-(--chu) ${
                           block.hasConflict
@@ -731,6 +801,18 @@ export function CalendarGrid({
                         block.variant === "official_active"
                           ? "text-white/85"
                           : "text-(--chi)";
+
+                      const pillLabel =
+                        block.badgeLabel ??
+                        (block.variant === "draft"
+                          ? block.item.isCancelled
+                            ? "Báo hủy"
+                            : "Nháp"
+                          : undefined);
+                      const isRedPill =
+                        block.variant === "official_cancelled" ||
+                        block.variant === "update_cancel" ||
+                        (block.variant === "draft" && block.item.isCancelled);
 
                       const conflictSummaryTooltip = block.hasConflict
                         ? ` · Xung đột với ${block.conflicts
@@ -766,7 +848,10 @@ export function CalendarGrid({
                           <div className="flex min-w-0 items-start justify-between gap-1">
                             <span
                               className={`min-w-0 truncate text-xs font-bold leading-tight ${
-                                block.variant === "official_cancelled"
+                                block.variant === "official_cancelled" ||
+                                block.variant === "update_cancel" ||
+                                (block.variant === "draft" &&
+                                  block.item.isCancelled)
                                   ? "line-through"
                                   : ""
                               }`}
@@ -782,9 +867,18 @@ export function CalendarGrid({
                                   Xung đột
                                 </span>
                               ) : null}
-                              {isDraft && !block.hasConflict ? (
-                                <span className="rounded bg-(--giay)/75 px-1 py-0.5 text-[9px] font-bold leading-none text-(--vien-nhap)">
-                                  Nháp
+                              {pillLabel &&
+                              !(block.variant === "draft" && block.hasConflict && !block.item.isCancelled) ? (
+                                <span
+                                  className={`rounded px-1 py-0.5 text-[9px] font-bold leading-none ${
+                                    isRedPill
+                                      ? "bg-(--do-nhat) text-(--do)"
+                                      : block.variant === "official_old_slot"
+                                        ? "bg-(--ban) text-(--chi)"
+                                        : "bg-(--giay)/80 text-(--vien-nhap)"
+                                  }`}
+                                >
+                                  {pillLabel}
                                 </span>
                               ) : null}
                             </div>
@@ -794,7 +888,7 @@ export function CalendarGrid({
                             className={`mt-0.5 truncate text-[10px] font-medium leading-tight ${secondaryTextClass}`}
                           >
                             {block.variant === "official_cancelled"
-                              ? `Đã hủy · ${timeText}`
+                              ? `đã hủy · ${timeText}`
                               : timeText}
                           </p>
 
