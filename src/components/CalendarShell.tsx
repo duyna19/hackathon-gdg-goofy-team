@@ -31,6 +31,7 @@ import {
 } from "./item-actions";
 import { OfficialItemModal } from "./OfficialItemModal";
 import { SyncBar } from "./SyncBar";
+import { useScheduleAutoRefresh } from "./useScheduleAutoRefresh";
 
 export interface CalendarShellProps {
   serverNowIso?: string;
@@ -306,6 +307,11 @@ export function CalendarShell({
       text: `Đã khôi phục “${res.item.title}” về Lịch nháp.`,
     });
   }
+
+  useScheduleAutoRefresh({
+    enabled: true,
+    onScheduleUpdated: handleScheduleUpdated,
+  });
   const draftCount = draftItems.length;
   const totalInWeek =
     viewedWeekSummary.pastCount +

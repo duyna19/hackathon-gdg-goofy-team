@@ -184,3 +184,22 @@ export async function splitCitationApi(
     };
   }
 }
+
+export async function markItemSeenApi(
+  itemId: string
+): Promise<ClientItemActionResult> {
+  try {
+    const res = await fetch(`/api/items/${encodeURIComponent(itemId)}/seen`, {
+      method: "POST",
+    });
+    return parseItemActionResponse(
+      res,
+      "Không thể cập nhật trạng thái đã xem lúc này."
+    );
+  } catch {
+    return {
+      ok: false,
+      error: "Lỗi kết nối máy chủ khi cập nhật trạng thái đã xem.",
+    };
+  }
+}

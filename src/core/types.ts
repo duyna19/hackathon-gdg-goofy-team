@@ -343,6 +343,30 @@ export interface SyncConnectionResult {
   error?: string;
 }
 
+export interface SyncAllConnectionEntry {
+  userId: string;
+  connectionId: string;
+  source: SourcePlatform;
+  accountEmail: string;
+  status: SyncConnectionResult["status"];
+  fetchedCount: number;
+  createdCount: number;
+  filteredCount: number;
+  pushSent: boolean;
+  lastSyncedAt?: string;
+  error?: string;
+}
+
+export interface SyncAllConnectionsResult {
+  checkedAt: string;
+  totalConnections: number;
+  syncedCount: number;
+  skippedLockedCount: number;
+  errorCount: number;
+  totalCreatedItems: number;
+  results: SyncAllConnectionEntry[];
+}
+
 export interface ConnectGmailInput {
   googleSub: string;
   email: string;
